@@ -131,7 +131,13 @@ ghosts that changed, so iterating ("make the hall wider", "move the porch", "swa
 - Node: {id, kind, params, attach:{target, surface, align, offset} | at:[x,y,z], tag?, kit?, roles?}.
   kind: structure (the styled facade volume: w, d, floors/floor_hs, roof, program, entrances...), platform, bridge,
   slope, spire, shape (params.shape=<classic part kind> or params.parts=[...]), multiblock (params.kind=...), boxes
-  (a raw ghost spec: the escape hatch). params are the generator's own arguments; a wrong name is rejected with a hint.
+  (a raw ghost spec: the escape hatch), motif (a ready set piece, see below). params are the generator's own
+  arguments; a wrong name is rejected with a hint.
+- MOTIF nodes: {kind:"motif", params:{motif:<name>, size?, pos?, level?}, attach:{target, surface}}. Motifs: clock, gear,
+  porch, blade_sign, balcony (wall:<side> / door:<side>), smokestack, pipe_rack, timber_frame (along a wall:<side>),
+  pagoda, crane, water_tank, landing_pad (roof_deck / top). Side, wall length and roof size come from the anchor, so
+  the motif orients itself and sits flush on the facade; never give coordinates. A deck too small is rejected with the
+  size needed.
 - "$glass", "$trim", "$accent", ... anywhere in params = the kit's block for that role (the kit follows the pack).
 - Anchors (named, never coordinates): top, roof_deck, floor, floor[i], interior, wall:north|south|east|west,
   door:<side>, pad[i] (ground-floor rooms of params.program), bottom, ground, center. The compile result lists each
@@ -139,8 +145,11 @@ ghosts that changed, so iterating ("make the hall wider", "move the porch", "swa
   center|min|max (dict {x,z,y} per axis) slides it along the surface; offset [dx,dy,dz] nudges it last.
 - Put the base first (platform or a ground-level structure), then attach everything else. A spire on the hall's
   top, a porch on its wall:south, a dish on the wing's top: attach, never hand-compute coordinates.
-- `top` is the highest face (spires, domes, antennas and anything standing on the roof); roof_deck is the deck inside
-  the parapet (props that sit among the vents; they may overlap the parapet).
+- `top` is the highest face (spires, domes, antennas and anything standing on the roof); on a flat roof the child
+  rests grounded ON THE DECK (no hovering over the parapet). roof_deck is the deck inside the parapet (props that sit
+  among the vents; they may overlap the parapet).
+- `--design` builds are saved as scene.json too (volumes -> structure nodes, features -> motif/spire/... nodes), so a
+  later `--iterate` edits them with scene_patch on the volume or feature ids.
 - The result says `floating` (parts touching nothing: fix the attach), `overlaps` and `missing_blocks`; fix those first.
 - scene_patch ops: add_node, set_node (replace), patch_node {id, patch:{params:{w:31}}} (JSON merge patch, null
   deletes a key), remove_node {id, orphans: error|remove|pin}, set_palette {kit?, roles?, id?}, set_scene {origin?,
@@ -326,9 +335,11 @@ LOCAL_TOOLS = [
     {"name": "scene_set", "description": "Build or replace a whole structure from a declarative scene: a small JSON graph "
      "of named nodes attached to each other by semantic anchors, compiled into one ghost per node (ids \"<scene id>/<node id>\"). "
      "Pass `scene` = {id, origin:[x,y,z] world position of scene-local 0,0,0, kit, roles?, nodes:[{id, kind: structure|platform|"
-     "bridge|slope|spire|shape|multiblock|boxes, params:{...the generator's own arguments}, attach:{target, surface: top|"
+     "bridge|slope|spire|shape|multiblock|boxes|motif, params:{...the generator's own arguments}, attach:{target, surface: top|"
      "roof_deck|floor|wall:north|south|east|west|door:<side>|pad[i]|bottom|ground|center, align: center|min|max, offset:[dx,dy,dz]} "
-     "or at:[x,y,z]}]}. \"$glass\", \"$trim\", ... in params = the kit's block for that role (resolved against this pack's "
+     "or at:[x,y,z]}]}. kind=motif: params.motif = clock|gear|porch|blade_sign|balcony|smokestack|pipe_rack|timber_frame|"
+     "pagoda|crane|water_tank|landing_pad (+ size?, pos?, level?), auto-oriented and sized from its wall:*/door:* or "
+     "top/roof_deck anchor; on a flat roof `top` rests on the deck. \"$glass\", \"$trim\", ... in params = the kit's block for that role (resolved against this pack's "
      "real blocks). Only ghosts that changed since the last scene call are sent. Returns each node's size, bounds and anchor "
      "names plus floating / overlap / missing_block checks and what was redrawn. Fix `floating` by attaching the node.",
      "input_schema": {"type": "object", "properties": {
@@ -337,7 +348,8 @@ LOCAL_TOOLS = [
          "origin": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
          "nodes": {"type": "array", "items": {"type": "object"}}}}},
     {"name": "scene_patch", "description": "Edit the saved scene atomically (all ops apply or none) and re-send ONLY the ghosts "
-     "that changed; everything attached to a changed node follows it automatically. ops: {op: add_node, node:{...}}, "
+     "that changed; everything attached to a changed node follows it automatically. ops: {op: add_node, node:{...}} (e.g. a "
+     "{kind:motif, params:{motif:porch}, attach:{target:hall, surface:wall:south}}), "
      "{op: set_node, node:{...}} (add or replace), {op: patch_node, id, patch:{params:{w:31}}} (JSON merge patch; null "
      "deletes a key; setting attach drops at), {op: remove_node, id, orphans: error|remove|pin}, {op: set_palette, kit?, "
      "roles?, id?} (scene or one node), {op: set_scene, origin?, ground_y?}. Use this for every change to a scene.",
@@ -1035,7 +1047,7 @@ def generate_request(style: str, x: int, y: int, z: int, kit: str, layout: str, 
 
 
 PROMPT_BRIEF = """Build the player's request as a focused structure or architectural component grounded at world coordinates ({x}, {y}, {z}), using ghost ids under "{id}/".
-- Unless the player explicitly asks for a full base or multi-wing campus, do NOT call campus: build ONE clean, well-proportioned structure or component as a scene with scene_set (nodes attached to each other by semantic anchors: attach {{target, surface, align}}, e.g. a spire on the hall's top, a porch on its wall:south), then refine it with scene_patch (scene id "{id}", origin [{x}, {y}, {z}]). Use shapes + ghost_set for extra one-off parts and image_to_3d for organic reference objects like statues/creatures/ships/trees.
+- Unless the player explicitly asks for a full base or multi-wing campus, do NOT call campus: build ONE clean, well-proportioned structure or component as a scene with scene_set (nodes attached to each other by semantic anchors: attach {{target, surface, align}}, e.g. a spire on the hall's top, a porch on its wall:south; kind "motif" gives ready set pieces auto-oriented from the anchor: clock, gear, porch, blade_sign, balcony, smokestack, pipe_rack, timber_frame, pagoda, crane, water_tank, landing_pad), then refine it with scene_patch (scene id "{id}", origin [{x}, {y}, {z}]). Use shapes + ghost_set for extra one-off parts and image_to_3d for organic reference objects like statues/creatures/ships/trees.
 - Aim for a strong silhouette, clean proportions, and cheap survival-obtainable blocks so the player can either improve it by hand or ask you to iterate on it. Scene nodes take the same parts as the `shapes` tool (square_tower, round_tower, gable_roof, cone_roof, dormer, arch, buttress_row, arch_bridge, wall_segment, spiral_stair) plus contrasting roof/trim/wood accents over plain monochrome stone boxes.{kit_hint}
 - Ground everything at y={y} (scene origin y={y}; no floating parts: fix any `floating` the scene result reports). Check with view once and fix the worst issues, then give a brief 1-2 sentence summary of what you built.
 
@@ -1107,6 +1119,26 @@ def _design_shots(arch, prefix: str, save: Path | None = None, tag: str = "") ->
     return out
 
 
+def _design_save_scene(arch, args, spec: dict) -> bool:
+    """Bridge --design / --critique to --iterate: convert the final spec to a Scene (volumes -> structure nodes,
+    features -> motif/spire/... nodes) and save it as the session's scene.json, so scene_patch can edit the build.
+    Never raises: a spec the bridge cannot express only costs the bridge (design.compose has already built)."""
+    try:
+        notes: list = []
+        sc = scene_ir.from_design_spec(spec, origin=[args.x, args.y, args.z], id=args.session, notes=notes,
+                                       seed=args.seed)
+        arch.scene_file.write_text(sc.to_json(), "utf-8")
+        arch._scene = arch._last_scene_compile = None  # --iterate in this process reloads the saved scene
+        for n in notes[:6]:
+            print("  scene note: " + " ".join(str(n).split())[:200], flush=True)
+        print(f"SCENE saved {arch.scene_file} ({len(sc.nodes)} nodes): --iterate can now edit it with scene_patch "
+              f"(patch_node on a volume or feature id)", flush=True)
+        return True
+    except Exception as e:
+        print(f"  (warning: could not save scene.json, --iterate will not see this design as a scene: {e})", flush=True)
+        return False
+
+
 def run_design(arch, args) -> None:
     """--design / --spec: one Sonnet design call (or a saved spec), the deterministic composer, ghosts, then up to
     --critique N rounds of screenshots -> critic -> corrected spec -> rebuild. No Haiku loop."""
@@ -1159,6 +1191,7 @@ def run_design(arch, args) -> None:
         rep = _design_build(arch, args, spec, cost + ccost)
         if save and k == rounds:  # the build after the last critique, for the record
             _design_shots(arch, args.session + "/", save, f"{tag}_r{k}")
+    _design_save_scene(arch, args, spec)  # the final spec (after any critique rounds)
     print(f"TOTAL ~${cost + ccost:.4f} (design ${cost:.4f}, critique ${ccost:.4f})", flush=True)
 
 

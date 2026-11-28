@@ -376,9 +376,111 @@ hgame.reset_calls()
 rd = redraw(ha.run_local("scene_patch", {"ops": [{"op": "patch_node", "id": "porch", "patch": {"params": {"w": 11}}}]}))
 check("queued ghost is retried next call", "base/spire" in hgame.sets() and ha._scene_unsent == set(), (hgame.sets(), rd))
 
+# ------------------------------------------------------------------------------------------ motif nodes
+
+print("== scene_set with motif nodes")
+MOTIFS = ("clock", "gear", "porch", "blade_sign", "balcony", "smokestack", "pipe_rack", "timber_frame", "pagoda", "crane",
+          "water_tank", "landing_pad")
+MSCENE = {
+    "id": "works", "origin": [100, 64, -200], "kit": "steampunk",
+    "nodes": [
+        {"id": "hall", "kind": "structure", "params": {"w": 25, "d": 17, "floor_hs": [8, 6], "roof": "flat",
+                                                        "entrances": ["s"], "antennas": 0, "roof_details": 0}},
+        {"id": "clock", "kind": "motif", "params": {"motif": "clock", "size": 3, "pos": 0.25},
+         "attach": {"target": "hall", "surface": "wall:south"}},
+        {"id": "crane", "kind": "motif", "params": {"motif": "crane"}, "attach": {"target": "hall", "surface": "top"}},
+    ]}
+mgame = Game(registry=atm10_like())
+ma = new_architect("m1", mgame)
+out = ma.run_local("scene_set", {"scene": MSCENE})
+mres = ma._last_scene_compile
+check("motifs: one ghost_set per node", mgame.sets() == ["works/hall", "works/clock", "works/crane"], mgame.sets())
+check("motifs: 0 floaters, 0 overlaps", mres.floating == [] and mres.overlaps == [] and "warnings" not in redraw(out),
+      (mres.floating, mres.overlaps))
+check("motifs: scene.json keeps kind motif", [n["kind"] for n in json.loads(ma.scene_file.read_text("utf-8"))["nodes"]]
+      == ["structure", "motif", "motif"])
+hb, cb, rb = (mres.ghost(n)["bounds"] for n in ("hall", "clock", "crane"))
+check("motifs: clock flush on the south wall", cb["max"][2] >= hb["max"][2] and cb["min"][2] <= hb["max"][2] + 3, (cb, hb))
+check("motifs: crane on top rests on the deck (no parapet hover)",
+      rb["min"][1] == mres.ghost("hall")["anchors"]["roof_deck"]["min"][1] + 1, (rb, mres.ghost("hall")["anchors"]["roof_deck"]))
+
+mgame.reset_calls()
+out = ma.run_local("scene_patch", {"ops": [{"op": "add_node", "node": {
+    "id": "porch", "kind": "motif", "params": {"motif": "porch"}, "attach": {"target": "hall", "surface": "wall:south"}}}]})
+rd = redraw(out)
+check("scene_patch add motif: ONLY the new ghost is sent", mgame.sets() == ["works/porch"] and mgame.clears() == [], mgame.calls)
+check("scene_patch add motif: keep == the 3 existing ghosts", rd["set"] == ["works/porch"] and rd["keep"] == 3
+      and rd["clear"] == [], rd)
+check("scene_patch add motif: 0 floaters", ma._last_scene_compile.floating == [] and "warnings" not in rd,
+      (ma._last_scene_compile.floating, rd))
+
+print("== --design bridge: from_design_spec -> scene.json -> --iterate scene_patch")
+DSPEC = {"concept": "brass foundry", "kit": "steampunk",
+         "roles": [{"role": "accent", "block": "minecraft:copper_block"}],
+         "volumes": [
+             {"id": "hall", "shape": "rect", "w": 25, "d": 17, "floor_hs": [10, 6], "program": ["machine_hall", "workshop"],
+              "roof": "mansard", "entrances": ["s"], "place": {"mode": "at"}},
+             {"id": "office", "shape": "rect", "w": 13, "d": 11, "floor_hs": [6, 5], "program": ["lab", "living"],
+              "roof": "flat", "place": {"mode": "attach", "to": "hall", "side": "e", "gap": 0}}],
+         "features": [{"kind": "clock", "on": "hall", "side": "s", "size": 3},
+                      {"kind": "smokestack", "on": "hall", "side": "n", "size": 8},
+                      {"kind": "spire", "on": "office", "size": 12}]}
+dargs = types.SimpleNamespace(session="dsn", x=100, y=64, z=-200, seed=1, spec=None, critique=0, save_shots=None, request=[])
+dgame = Game(registry=atm10_like())
+da = new_architect("dsn", dgame)
+check("bridge: no scene.json before the design", not da.scene_file.exists())
+check("bridge: _design_save_scene reports success", architect._design_save_scene(da, dargs, DSPEC) is True)
+saved = json.loads(da.scene_file.read_text("utf-8"))
+check("bridge: scene.json id/origin/nodes", saved["id"] == "dsn" and saved["origin"] == [100, 64, -200]
+      and {n["id"] for n in saved["nodes"]} >= {"hall", "office", "clock_hall", "smokestack_hall", "spire_office"},
+      [n["id"] for n in saved["nodes"]])
+dgame.reset_calls()
+ia = new_architect("dsn", dgame)  # --iterate: a fresh Architect on the same session directory
+out = ia.run_local("scene_patch", {"ops": [{"op": "patch_node", "id": "hall", "patch": {"params": {"w": 31}}},
+                                            {"op": "set_palette", "id": "office", "roles": {"accent": "minecraft:gold_block"}}]})
+rd = redraw(out)
+dres = ia._last_scene_compile
+check("iterate: patch_node + set_palette diff cleanly, 0 floaters / 0 overlaps",
+      dres.floating == [] and dres.overlaps == [] and not any("FLOATING" in w or "overlaps" in w for w in rd.get("warnings", [])),
+      (dres.floating, dres.overlaps, rd))  # (furniture mods are not in the mock registry: missing blocks are expected)
+check("iterate: hall and what hangs on it are redrawn", {"dsn/hall", "dsn/clock_hall", "dsn/office"} <= set(rd["set"]), rd)
+check("iterate: hall is wider", dres.ghost("hall")["bounds"]["size"][0] > 25, dres.ghost("hall")["bounds"])
+check("iterate: scene.json updated", json.loads(ia.scene_file.read_text("utf-8"))["nodes"][0]["params"]["w"] == 31)
+
+print("== --design end to end (run_design with a saved spec)")
+sp_file = TMP / "spec.json"
+sp_file.write_text(json.dumps(DSPEC), "utf-8")
+egame = Game(registry=atm10_like())
+ea = new_architect("e2e", egame)
+eargs = types.SimpleNamespace(session="e2e", x=0, y=64, z=0, seed=1, spec=str(sp_file), critique=0, save_shots=None, request=[])
+architect.run_design(ea, eargs)
+check("run_design: composed ghosts under the session", egame.sets() and all(i.startswith("e2e/") for i in egame.sets()), egame.sets())
+check("run_design: scene.json written", ea.scene_file.exists() and json.loads(ea.scene_file.read_text("utf-8"))["id"] == "e2e")
+egame.reset_calls()
+eb = new_architect("e2e", egame)
+rd = redraw(eb.run_local("scene_patch", {"ops": [{"op": "patch_node", "id": "spire_office", "patch": {"params": {"h": 16}}}]}))
+check("run_design -> --iterate: scene_patch works, 0 floaters", eb._last_scene_compile.floating == [], rd)
+
+bad_args = types.SimpleNamespace(session="bad", x=0, y=64, z=0, seed=1)
+bgame = Game()
+ba = new_architect("bad", bgame)
+check("bridge: unconvertible spec never raises", architect._design_save_scene(ba, bad_args, {"volumes": []}) is False
+      and not ba.scene_file.exists())
+check("bridge: garbage spec never raises", architect._design_save_scene(ba, bad_args, {"volumes": "x"}) is False)
+
 print("== prompts")
 check("SYSTEM mentions scene_set and scene_patch", "scene_set" in architect.SYSTEM and "scene_patch" in architect.SYSTEM
       and "attach" in architect.SYSTEM)
+tools = {t["name"]: t.get("description", "") for t in ma.tools}
+check("SYSTEM lists every motif + auto-orient + top rests on the deck",
+      all(m in architect.SYSTEM for m in MOTIFS) and "kind:\"motif\"" in architect.SYSTEM
+      and "ON THE DECK" in architect.SYSTEM)
+check("SYSTEM tells --iterate that --design builds are scenes", "--iterate" in architect.SYSTEM and "scene.json" in architect.SYSTEM)
+check("scene_set tool lists kind motif and every motif", "motif" in tools["scene_set"]
+      and all(m in tools["scene_set"] for m in MOTIFS), [m for m in MOTIFS if m not in tools["scene_set"]])
+check("scene_patch tool mentions adding a motif", "motif" in tools["scene_patch"] and "porch" in tools["scene_patch"])
+check("PROMPT_BRIEF lists every motif", all(m in architect.PROMPT_BRIEF for m in MOTIFS)
+      and "motif" in architect.PROMPT_BRIEF)
 brief = architect.prompt_request("a keep", 1, 66, 2, "gothic", "keep1")
 check("PROMPT_BRIEF formats and prefers scenes", "scene_set" in brief and "scene_patch" in brief and "keep1" in brief
       and "{id}" not in brief and "{x}" not in brief and "attach {target, surface, align}" in brief, brief[:300])
