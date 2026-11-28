@@ -1,8 +1,8 @@
 # Scene graph IR, semantic anchors and pack-aware palettes (Phase 1A)
 
 Status: implemented as a standalone library (`architect/scene.py`, `architect/palettes.py`, `architect/kits.json`),
-tested offline by `architect/test_scene.py`. Not yet wired into `architect.py` / `campus.py` / the Java side; that is
-Phase 1B (see the end).
+tested offline by `architect/test_scene.py`, wired into `architect.py` (`scene_set` / `scene_patch`, Phase 2A) and bridged
+from `campus` (`from_campus_ghosts`, anchor nodes). Phase 1B (see the end) is what is left.
 
 ## Why
 
@@ -256,11 +256,69 @@ but does not re-size them); the ring-to-core doorways and gap-0 doorway cuts of 
 
 Tests: `architect/test_scene_motifs.py`.
 
-## Phase 1B (not in this change)
+## `kind: "anchor"` and `from_campus_ghosts()` (campus -> scene bridge)
+
+A campus is 50-75k blocks across 12-16 ghosts and is already in the world when the model wants to add a dish to a wing.
+Re-sending it as scene nodes (or even storing it in `scene.json`) would be megabytes and a full redraw. So the bridge
+stores the campus as **anchor nodes**: existing blocks seen as bounds plus named faces, with nothing to draw.
+
+```json
+{"id": "wing_storage", "kind": "anchor", "tag": "wing", "at": [56, 2, 83],
+ "params": {"bounds": [-1, 0, -1, 23, 17, 31],
+            "faces": {"top": [11, 17, 15, 11, 17, 15], "roof_deck": [6, 15, 6, 16, 15, 14], "floor": [1, 0, 2, 21, 0, 28],
+                      "wall:north": [-1, 0, 0, 23, 11, 0], "wall:south": [...], "wall:east": [...], "wall:west": [...]},
+            "info": "campus wing, roof mansard, door n"}}
+```
+
+- `params.bounds` is the node-local box `[x0,y0,z0,x1,y1,z1]` of the real blocks (`at` is the ghost's site offset, so
+  scene-local = campus-local; the scene `origin` is the campus world origin). `params.faces` replaces the box anchor of that
+  name (same normal); whatever it leaves out (`bottom`, `ground`, `center`, `interior`) comes from the bounds. Unknown
+  face names and bad boxes get did-you-mean errors. Custom `anchors` still work and win.
+- An anchor node emits no ghost: the compile result marks it `emit: false`, `count` 0; `ghost_set_args()`, `hashes()` and
+  `diff()` skip it, so `scene_patch` after a campus sends **only the newly attached ghosts**. `describe()` says
+  "already in the world, not re-sent". `scene.json` stays about 5-7 KB per campus; compile takes about 1 ms.
+- Support. An anchor node counts as grounded, and any node with a block touching (inside or 6-face adjacent to) one of its
+  faces (`top`, `roof_deck`, `floor`, `bottom`, `ground`, `wall:*`) is supported by it. Faces, not the bounding box: a part
+  hovering in the middle of a wing's box still shows up as floating.
+- Everything attaches normally: `{"id": "dish", "kind": "shape", ..., "attach": {"target": "wing_storage", "surface":
+  "roof_deck"}}`, a `motif` clock on `hub.wall:south` (sized from the face; no clipping against the real facade, the
+  clock's back layer overlays the wall plane), a `multiblock` on `wing_storage.floor`, a `spire` on `tower.top`, or a whole
+  new `structure` beside a wing.
+
+`scene.from_campus_ghosts(ghosts, *, id, kit, origin, roles=None) -> Scene` takes the list `campus.build()` returns and
+works for all five layouts. The spine layout has no `meta`; the node kind is inferred from the ghost id. Nodes: `platform`,
+`hub`, `tower`, `wing_<name>` (incl. `wing_home`), `gallery_*` (spine), `airdock`. The tower's pieces (`tower`,
+`tower_mid*`, `tower_top`, trim, gears) merge into ONE `tower` node so `tower.top` is the very top. Halls, grounds,
+features, tiers and stairs are scenery and get no node. Faces are measured from the real blocks, not guessed:
+
+| Face | Measured as |
+|---|---|
+| `top` | bounding box of the highest layer (a finial is 1 x 1) |
+| `roof_deck` | wings and hubs: the largest flat >= 3 x 3 rectangle with open sky above it, searched from the roof slab up (the deck inside a flat roof's parapet, the lid of a mansard); otherwise the largest rectangle of the top layer. Under a pitched roof it falls back to the ridge: attach to `top` |
+| `floor` | the ground slab (largest rectangle, inset 2 from the wall ring); platform / airdock: their top |
+| `wall:<side>` | the outermost plane within 3 of the box that holds real wall (>= a quarter of the densest plane), i.e. the facade piers, not the skirt or cornice; spans the slab to the roof slab |
+
+The slab is found from the blocks (highest layer covering >= 75% of the ground slab); campus `meta.deck_y` is that slab
+for hubs and the layer above it for wings, so only the block geometry is trusted (`meta` is just a hint). Ring wings
+(`station_white` linear) get their biggest straight strips. Roles that the palette resolver rejects are dropped and an
+unknown kit falls back to `station_white`.
+
+`architect.py`: `run_local("campus")` calls `from_campus_ghosts(ghosts, id=area, kit=kit, origin=origin, roles=roles)`
+after placing the ghosts (so the surveyed-terrain origin and foundations are included), saves it to `scene.json`, makes it
+the active scene (`_scene`, diff baseline) and returns `scene: {id, nodes, anchors, how}` in the campus JSON, with a note
+on `scene_patch` + `attach {target: wing_..., surface: roof_deck|wall:south|top|floor}`. A second campus call replaces the
+scene; if the bridge fails the campus tool still succeeds. `--iterate` on the same session reloads the anchors as the
+baseline and never re-sends them. Tests: `architect/test_campus_scene.py`.
+
+Limits: faces approximate curved facades and rings (straight strips only); attached motifs cannot clip against the real
+facade (anchors carry no blocks); `door:<side>` and `pad[i]` anchors are not provided for campus nodes yet (the door side is
+in `info`).
+
+## Phase 1B (campus half done by the bridge above; the rest not in this change)
 
 - Model tools in `architect.py`: `scene_apply(ops)` -> `compile` -> `diff` -> `ghost_set` only for `set`,
   `ghost_clear` for `clear`; `describe()` goes back to the model instead of block counts.
-- `campus.py` emits a Scene (hub, wings, gallery, tower as nodes) instead of raw ghosts, and reads kits via
-  `palettes` with the live `registry_blocks` list, so the model can patch a procedural campus.
+- `campus.py` itself still emits raw ghosts (done: the anchor bridge lets the model patch a procedural campus; not yet:
+  generating the campus from scene nodes, or reading kits via `palettes` with the live `registry_blocks` list).
 - Anchors for upper-floor rooms (`pad[f.i]`), bridge ends, and footprint-exact walls for non-rect shapes.
 - Substitution for non-kit mod blocks emitted by `interiors`/`services` (today: reported or dropped).
