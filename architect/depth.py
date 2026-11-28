@@ -10,6 +10,9 @@ What it adds (all from the kit, stairs/slabs derived from the role block when th
 - cornice: upside-down stairs one block outside the roof line (overhang + shadow line under the parapet);
 - window sills: an upside-down stair under the bottom row of every window, sitting in the recessed bay;
 - window hoods: a top slab over windows that have wall above them (lintel shadow).
+
+Scale-aware: on a narrow face (the wall runs < NARROW blocks) the pier feet/capitals, sills and hoods are skipped, because
+they collide into visual static there. The crisp base skirt and cornice always stay.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import os
 
 import palette
 
+NARROW = 9  # a face shorter than this gets only the skirt + cornice
 DIRS = {(1, 0): "east", (-1, 0): "west", (0, 1): "south", (0, -1): "north"}
 AIR = "minecraft:air"
 
@@ -80,6 +84,15 @@ def apply(out: dict, K: dict, fp: set, ledge_ring: set, wall_ring: set, H: int, 
         if b and free(x, y, z):
             out[(x, y, z)] = b
 
+    xs = [x for x, _ in fp]
+    zs = [z for _, z in fp]
+    w = (max(xs) - min(xs) + 1) if fp else 0
+    d = (max(zs) - min(zs) + 1) if fp else 0
+
+    def narrow(a, c):
+        """Face looking along (a, c): an x-facing wall runs along z (length d), a z-facing wall along x (length w)."""
+        return (d < NARROW) if a else (w < NARROW)
+
     outline = [(x, z) for (x, z) in fp if any((x + a, z + c) not in fp for a, c in DIRS)]
     # 1. base skirt (y=0, outside the footprint) and 2. cornice (y=ry, outside the roof line)
     for (x, z) in outline:
@@ -96,7 +109,7 @@ def apply(out: dict, K: dict, fp: set, ledge_ring: set, wall_ring: set, H: int, 
             continue
         for (a, c), name in DIRS.items():
             q = (x + a, z + c)
-            if q in fp:
+            if q in fp or narrow(a, c):
                 continue
             back = DIRS[(-a, -c)]
             put(q[0], 1, q[1], _stair(K, ("base", "trim"), back, "bottom"))
@@ -107,6 +120,8 @@ def apply(out: dict, K: dict, fp: set, ledge_ring: set, wall_ring: set, H: int, 
             if b != glass or (x, z) not in wall_ring or out.get((x, y - 1, z)) == glass:
                 continue
             for (a, c) in DIRS:
+                if narrow(a, c):
+                    continue
                 q = (x + a, z + c)
                 if q not in ledge_ring and q in fp:
                     continue  # that side is the room

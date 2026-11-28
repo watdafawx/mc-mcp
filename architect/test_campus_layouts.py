@@ -29,9 +29,10 @@ WINGS = [{"name": "storage", "rooms": ["mod_room", "expansion"]},
          {"name": "farm", "rooms": ["storage", "expansion"], "size": "s", "floors": 2}]
 
 # layout -> (kit that defaults to it, total blocks, ghost ids, {ghost id: (floor_y, deck_y, door)}); captured from the
-# pre-split campus.py (home wing + WINGS, tower, seed 1), so any drift in a layout shows up here.
+# pre-split campus.py (home wing + WINGS, tower, seed 1), so any drift in a layout shows up here. spine/cloister were
+# re-captured after depth.py stopped decorating faces narrower than depth.NARROW (-48 / -77 blocks).
 GOLDEN = {
-    "spine": ("steampunk", 72986,
+    "spine": ("steampunk", 72938,
               ["platform", "wing_home", "wing_storage", "wing_magic", "wing_farm", "gallery_w", "gallery_e", "hub", "tower",
                "tower_mid", "tower_top", "tower_gears", "grounds", "features"], None),
     "radial": ("hextech", 75641,
@@ -39,7 +40,7 @@ GOLDEN = {
                 "wing_storage", "wing_magic", "wing_farm", "halls", "features", "grounds"],
                {"hub": (3, 15, None), "wing_home": (3, 12, "w"), "wing_storage": (3, 14, "n"), "wing_magic": (3, 16, "e"),
                 "wing_farm": (3, 18, "w")}),
-    "cloister": ("gothic", 89817,
+    "cloister": ("gothic", 89740,
                  ["platform", "hub", "tower", "tower_mid", "tower_top", "tower_trim", "wing_home", "wing_farm", "wing_storage",
                   "wing_magic", "halls", "porch_0", "porch_3", "porch_1", "porch_2", "features", "grounds"],
                  {"hub": (3, 15, None), "wing_home": (3, 12, "e"), "wing_farm": (3, 18, "e"), "wing_storage": (3, 14, "w"),
