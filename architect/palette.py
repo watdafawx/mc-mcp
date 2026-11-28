@@ -13,6 +13,10 @@ ghost_set call, after the fact, so every generator (campus, massing, shapes, the
 - Boxes stay as they are; their visible surface cells (the cells each textured box still owns after all boxes of the
   call are applied) are added as single blocks before the call's own blocks, so explicit blocks still win.
 
+Calm zones: full blocks only get shaded where they sit in a broad panel (a same-block run of >= 3 cells along at least
+two axes through the cell). 1- and 2-wide piers, thin trims and tiny leftover patches stay crisp instead of speckled.
+Stairs/slabs/walls keep following their family (they are the detail layer).
+
 Deterministic: same ghost id + same coordinates = same result. Disable with env ARCHITECT_TEXTURE=0.
 """
 from __future__ import annotations
@@ -232,6 +236,33 @@ def _box_cells(b: list):
                 yield (x, y, z), e >= 1
 
 
+_AXES = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+def _is_full(state: str) -> bool:
+    """True for plain full blocks (not stairs/slab/wall variants): the ones calm-zone filtering applies to."""
+    base, _ = _split(state)
+    return base in _build()["ramp"]
+
+
+def _broad(cell: tuple, state: str, same: dict, need: int = 3) -> bool:
+    """Cell sits in a panel: along >= 2 axes the contiguous run of `state` cells through it is >= `need` long."""
+    x, y, z = cell
+    axes = 0
+    for ax, ay, az in _AXES:
+        run = 1
+        for sgn in (1, -1):
+            for k in range(1, need):
+                if same.get((x + sgn * k * ax, y + sgn * k * ay, z + sgn * k * az)) != state:
+                    break
+                run += 1
+        if run >= need:
+            axes += 1
+            if axes >= 2:
+                return True
+    return False
+
+
 def texture(args: dict) -> tuple[dict, int]:
     """Texture one ghost_set call. Returns (new args, number of changed/added cells)."""
     if os.environ.get("ARCHITECT_TEXTURE", "1") == "0" or not _build()["ramp"]:
@@ -280,6 +311,18 @@ def texture(args: dict) -> tuple[dict, int]:
     def tt(y):
         return (y - y0) / span if span else 0.5
 
+    # what every textured full block touches: box surface cells, then the call's own blocks on top (they win)
+    same: dict = {}
+    for cell, o in (owner or {}).items():
+        if o and o[1]:
+            same[cell] = state_of(boxes[o[0]][6])
+    for e in blocks:
+        if isinstance(e, (list, tuple)) and len(e) > 3:
+            try:
+                same[(int(e[0]), int(e[1]), int(e[2]))] = state_of(e[3])
+            except (TypeError, ValueError):
+                pass
+
     n = 0
     overlay = []
     if owner:
@@ -287,6 +330,8 @@ def texture(args: dict) -> tuple[dict, int]:
             if not o or not o[1]:
                 continue
             st = state_of(boxes[o[0]][6])
+            if same.get((x, y, z)) != st or (_is_full(st) and not _broad((x, y, z), st, same)):
+                continue  # an explicit block sits here / calm zone: narrow pier, trim or tiny patch stays crisp
             ns = retexture(st, x, y, z, tt(y), seed, grad)
             if ns != st:
                 overlay.append([x, y, z, ns])
@@ -298,6 +343,9 @@ def texture(args: dict) -> tuple[dict, int]:
         if isinstance(e, (list, tuple)) and len(e) > 3:
             st = state_of(e[3])
             if st and has_ramp(st):
+                if _is_full(st) and not _broad((int(e[0]), int(e[1]), int(e[2])), st, same):
+                    new_blocks.append(e)
+                    continue
                 ns = retexture(st, int(e[0]), int(e[1]), int(e[2]), tt(int(e[1])), seed, grad)
                 if ns != st:
                     e = [e[0], e[1], e[2], ns] + list(e[4:])
