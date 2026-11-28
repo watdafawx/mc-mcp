@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-11-28)
 
-- **Architect refactor**: `site.py` renamed `terrain.py` (it shadowed the stdlib `site`; the importlib hacks are gone, tests are `test_terrain.py`). `architect.py` split: `mcp_client.py` (`Mcp`, `Guides`, focus guard, `emit_event`) and `views.py` (`view`, `ref_thumb`, `camera_pose`, `prune_old_images`).
-- **Vision context pruning**: only the newest 2 tool results keep their images in each model call (`ARCHITECT_KEEP_IMAGES`); older ones become a short text placeholder. Reference images and `messages.json` are untouched.
-- **NDJSON IPC**: `architect.py --ndjson` (or `ARCHITECT_NDJSON=1`) prints JSON event lines (`site`, `tool`, `cost`, `reply`, `error`, `done`); `GhostGenerate` passes it and parses them, with the old `SITE ` / `REPLY ` / `cost ~$` lines as fallback.
+- **Declarative Scene Graph IR & semantic anchors (`architect/scene.py`, `docs/SCENE_GRAPH_DESIGN.md`)**: new `scene_set` and `scene_patch` tools replace raw world-coordinate arithmetic with named semantic anchors (`top`, `roof_deck`, `wall:north|south|east|west`, `floor[i]`, `door:*`, `pad[i]`). Atomic patches (`add_node`, `set_node`, `patch_node`, `remove_node`, `set_palette`, `set_scene`) diff by content hash and re-send only changed ghosts (`--iterate` updates move attached children automatically with 0 floaters).
+- **All 12 motifs & `design.py` unified into Scene Graph**: `kind: "motif"` supports `clock`, `gear`, `porch`, `blade_sign`, `balcony`, `smokestack`, `pipe_rack`, `timber_frame`, `pagoda`, `crane`, `water_tank`, and `landing_pad` (auto-oriented and sized from anchors). `--design` / `--critique` runs save `scene.json` via `from_design_spec()` so `--iterate` patches them cleanly; flat-parapet `top` anchors rest grounded on the deck.
+- **Campus → Scene IR anchor bridge**: `from_campus_ghosts()` wraps generated campuses in lightweight `kind: "anchor"` proxy nodes (~5–7 KB `scene.json`) so `scene_patch` can attach motifs, spires, and multiblocks to `hub`, `tower`, and `wing_*` across all 5 layouts without re-sending campus ghosts.
+- **Pack-aware palettes (`architect/kits.json`, `architect/palettes.py`)**: all 8 style kits consolidated with ordered fallback chains validated against `vanilla_blocks_1.21.1.json` (8/8 vanilla-safe while keeping ATM10 preferred blocks when installed).
+- **Dynamic Ghost Builder GUI & live NDJSON progress (`GhostScreen.java`, `GhostGenerate.java`, `GhostCommands.java`, `GhostArea.java`)**: styles, kits, and layouts load live from `architect/kits.json` (mtime-cached with constant fallbacks); `architect.py --ndjson` streams structured JSON events (`site`, `tool`, `cost`, `reply`, `error`, `done`) rendered live as step/tool/cost/elapsed status in `GhostScreen` and `ghost_generate_status`.
+- **Modularization & vision context pruning**:
+  - `architect/campus.py` (2,540 LOC, global `CUR_KIT`) split into a 15-line shim over `architect/layouts/` (12 modules, byte-for-byte identical output).
+  - `architect/site.py` renamed `terrain.py` (eliminates stdlib `site` shadowing and `importlib` hacks).
+  - `architect/architect.py` split into `mcp_client.py` and `views.py`; `prune_old_images()` keeps only the newest 2 tool-result views (`ARCHITECT_KEEP_IMAGES`), cutting 10-view payload by ~78.6% while preserving user reference images and `messages.json`.
+- **Design & facade depth engine (`design.py`, `depth.py`, `motifs.py`, `palette.py`)**: structured single-call volume composer, outward facade depth pass (skirts, cornices, window sills/hoods), palette texture shading, and opt-in critique loop.
 
 ## 0.7.1 (2026-11-23)
 
