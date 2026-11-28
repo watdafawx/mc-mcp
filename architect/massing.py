@@ -137,7 +137,8 @@ def structure(shape: str = "rect", w: int = 15, d: int = 11, r: int = 8, r_in: i
               roof_details: int = 3, antennas: int = 1, interior_floors: bool = True, open_ground: bool = False,
               seed: int = 1, roof: str | None = None, floor_hs: list | None = None, program: list | None = None,
               core: str = "auto", entrances: list | str | None = ("s",), pilasters: bool = True,
-              rhythm: int = 0, finial: int = 3, depth: bool = True, **_ignored) -> list:
+              rhythm: int = 0, finial: int = 3, depth: bool = True, solar: bool = True,
+              **_ignored) -> list:
     """A styled building on any footprint. roof: flat (deck, parapet, vents, antennas) | mansard (steep stepped
     roof with dormers and a finial) | dome (ribbed glass dome with a lantern) | crown (art-deco stepped
     setbacks with glow bands and a mast). The outer ring of the footprint carries ledges/pillars; walls sit one
@@ -154,7 +155,8 @@ def structure(shape: str = "rect", w: int = 15, d: int = 11, r: int = 8, r_in: i
     bays sit one block back between piers) instead of one flat plane.
     rhythm: 0-3, facade bay rhythm (0 = every bay the same; 1-3 mix narrow and wide bays; wide bays get a centre mullion,
     ground floor gets a sill course + transom, upper floors run full-height glass). finial: height of roof finials.
-    depth: facade depth pass (depth.py): base skirt, pier feet/capitals, cornice, window sills and hoods, all outward."""
+    depth: facade depth pass (depth.py): base skirt, pier feet/capitals, cornice, window sills and hoods, all outward.
+    solar: station_white's rows of daylight detectors on a flat deck (off when something stands on the deck)."""
     K = _kit(kit, roles)
     roof = roof or ROOF_DEFAULT.get(kit if isinstance(kit, str) else "", "flat")
     fp = footprint(shape, w, d, r, r_in, a0, a1, c, cut_w, cut_d)
@@ -284,7 +286,7 @@ def structure(shape: str = "rect", w: int = 15, d: int = 11, r: int = 8, r_in: i
     # rooftop: vents/units and antennas, kept off the edge
     rnd = random.Random(seed)
     deck = sorted(p for p in inner if p not in edge(inner))
-    if kit == "station_white" and deck:  # solar-panel rows with skylight strips between them
+    if kit == "station_white" and deck and solar:  # solar-panel rows with skylight strips between them
         zmin = min(p[1] for p in deck)
         for (x, z) in deck:
             v = (z - zmin) % 5

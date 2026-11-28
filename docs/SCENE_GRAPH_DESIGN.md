@@ -203,6 +203,59 @@ against the 1.21.1 list, and every mod id was checked against the ATM10 block li
   truncated) and passed to `compile(available_blocks=...)`; no registry = preferred blocks.
 - Tests: `architect/test_agent_scene.py` (mock Mcp, records every call).
 
+## Motif nodes, `top` resting and `from_design_spec()` (Track U1)
+
+`motifs.py` and `design.py` no longer need their own placement code to sit in a scene: both map onto scene nodes.
+
+**`kind: "motif"`** builds any entry of `motifs.ALL` (clock, gear, porch, blade_sign, balcony, smokestack, pipe_rack,
+timber_frame, pagoda, crane, water_tank, landing_pad; alias `pipes`). Params: `{motif, side?, size?, ...}` plus the
+motif function's own keys (`r`, `hw`, `glyph`, `style`, `h`, `tiers`, `corner`, `gap`), `pos` (0..1 along the wall)
+and `level` (floor index for clock / gear / balcony). Unknown motifs and keys get a did-you-mean.
+
+```json
+{"id": "clock", "kind": "motif", "params": {"motif": "clock", "size": 3},
+ "attach": {"target": "hall", "surface": "wall:south"}}
+```
+
+- An attached motif is generated in its target's own coordinates, from the target's facts: wall motifs take `side`
+  from the anchor normal (a contradicting `side` is an error), the facade edge row, floor heights and doorways
+  (`porch` centres on a door; `door:<side>` picks one); line motifs take `n` (wall length) and `hs`; roof motifs
+  take `w` x `d` from the footprint and stand on the deck (ON_DECK ones keep to round / octagon decks). Clocks and
+  gears shrink / move until nothing proud of the wall hits a sill or hood. `attach.offset` still nudges.
+- A scene_patch on the target re-generates its motifs (they are dirty with it), so widening a hall re-centres the
+  clock, moves the porch to the new door and re-sizes the crane.
+- Motifs default to `clip: true`: blocks that land inside the target are dropped (the facade wins).
+  `timber_frame` is an overlay instead: it only replaces existing non-glass wall blocks, and its cells don't count as
+  an overlap with that target.
+- Blocks come from the node's resolved kit, so the same scene works on ATM10 and vanilla. The few mod ids motifs.py
+  hardcodes get vanilla stand-ins when the registry lacks them (fluid pipe -> lightning rods, pump -> waxed cut
+  copper, industrial iron -> iron block).
+- Unattached (`at`), a motif builds in its own frame (u=0 is the wall it would stand against); roof motifs then
+  need `w` and `d`, line motifs `n`.
+
+**`top` = what you stand on.** On a flat-roof structure `top` is the deck (it used to be the parapet rail, so a spire
+hovered one block up). Any child attached to a structure's `top` with the default vertical placement rests on the
+highest target block under its own columns (a pitched roof's slope, a vent). `align_y` / `align.y` keep the old
+bounding-box placement. `attach.clip` (bool) works on any node.
+
+**`scene.from_design_spec(spec, origin=(0,0,0), id="design", notes=None) -> Scene`** turns a design.py spec into a
+scene. Volumes go through the same `Vol` normalisation and `_place` as `design.compose` (same fixes, same ring radii,
+same overlap shifts), then become structure nodes: the first / `at` volumes use `at`, `attach` -> `wall:<side>`,
+`stack` -> `roof_deck` (the parent gets flat roof, no parapet, no solar rows), `around` -> the core's `ground`.
+Each attach carries the offset that reproduces design's position, except that a child is never pushed into its
+target's bounding box (gap 0 becomes the two depth skirts touching, plus facing entrances on both volumes).
+Features become nodes on their `on` volume: motifs on `wall:<side>` / `roof_deck`, `spire` on `top`, `chimney` a
+boxes node on a wall, `buttresses` a `buttress_row` shape, `bridge` a bridge node between the two facing walls,
+`platform` a platform node under the site (volumes lifted by its steps). What a scene cannot express (roof motifs
+on a ring, porch on a side without an entrance, features on missing volumes, a bridge with no clear gap) is skipped
+with a line in `notes`; a feature node that fails to compile is dropped the same way. `design.compose` is unchanged.
+
+Trade-offs: bridge length, platform size and chimney height are fixed when converted (patching a volume moves them
+but does not re-size them); the ring-to-core doorways and gap-0 doorway cuts of `design.compose` are not reproduced
+(entrances are added instead); clip only drops `blocks` entries, never box cells.
+
+Tests: `architect/test_scene_motifs.py`.
+
 ## Phase 1B (not in this change)
 
 - Model tools in `architect.py`: `scene_apply(ops)` -> `compile` -> `diff` -> `ghost_set` only for `set`,
