@@ -13,6 +13,7 @@ apply_patch + diff(); design.compose itself is unchanged.
 Prints "ok"/"FAIL" per check and exits non-zero on any failure.
 """
 import json
+import shutil
 import sys
 import tempfile
 import types
@@ -236,7 +237,8 @@ class MockMcp:
 GAME = Game()
 architect.Mcp = lambda url, _g=None: MockMcp(GAME)
 architect.llm_client.make_client = lambda: (None, {"provider": "anthropic", "local": False})
-architect.HERE = Path(tempfile.mkdtemp(prefix="test_scene_motifs_"))
+TMP = Path(tempfile.mkdtemp(prefix="test_scene_motifs_"))
+architect.HERE = TMP
 arch = architect.Architect("m1")
 FACT = {"id": "works", "origin": [0, 64, 0], "kit": "steampunk", "nodes": [
     {"id": "hall", "kind": "structure", "params": {"w": 21, "d": 15, "floor_hs": [8, 6], "roof": "flat",
@@ -388,6 +390,7 @@ for name, sp in (("factory", FACTORY), ("compound", COMPOUND)):
     check(f"{name}: design.compose builds", ghosts and rep["blocks"] > 1000 and rep["volumes"], rep.get("blocks"))
 raises("from_design_spec without volumes", lambda: scene.from_design_spec({"kit": "steampunk"}), "no volumes")
 
+shutil.rmtree(TMP, ignore_errors=True)
 print()
 print("all ok" if not failed else f"{failed} FAILED")
 sys.exit(1 if failed else 0)
