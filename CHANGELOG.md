@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 (2026-11-28)
+
+- **3D Walkability & Playability Validator (`architect/playability.py`)**: runs a deterministic 1×2 player-hitbox BFS from exterior `door:*` anchors on every `Scene.compile()` (20–67 ms). Flags blocked doorways, unreachable upper floors/pads, walled-in multiblocks, choked ground floors, and pitch-black interiors (`LIGHT_R=14`, MC 1.21 light-0 threshold) directly in `CompileResult.describe()` so the architect fixes usability bugs automatically.
+- **Material Discipline & Anti-Noise Cohesion (`architect/cohesion.py`, `architect/palette.py`, `architect/depth.py`)**:
+  - Wired `cohesion.analyze_cohesion()` into `Scene.compile()` + `describe()` to score 60/30/10 material balance and exterior facade adjacency noise (flags checkerboard clutter and plain monochrome boxes).
+  - `palette.texture()` now restricts full-block weathering to broad ≥3×3 panels (keeping 1–2 wide piers and trims crisp instead of speckled); `depth.py` skips cramped pier feet/capitals/sills/hoods on short faces (<9 wide) while keeping base skirts and cornices.
+
 ## 0.8.0 (2026-11-28)
 
 - **Declarative Scene Graph IR & semantic anchors (`architect/scene.py`, `docs/SCENE_GRAPH_DESIGN.md`)**: new `scene_set` and `scene_patch` tools replace raw world-coordinate arithmetic with named semantic anchors (`top`, `roof_deck`, `wall:north|south|east|west`, `floor[i]`, `door:*`, `pad[i]`). Atomic patches (`add_node`, `set_node`, `patch_node`, `remove_node`, `set_palette`, `set_scene`) diff by content hash and re-send only changed ghosts (`--iterate` updates move attached children automatically with 0 floaters).
