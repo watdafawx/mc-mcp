@@ -41,10 +41,10 @@ LIGHT_SUB = ("lantern", "torch", "glowstone", "shroomlight", "sea_lantern", "lum
              "copper_bulb", "campfire", "magma_block", "beacon", "froglight", "lamp", "glow_block", "lightblock")
 LIGHT_NS = ("simplylight:", "additional_lights:", "mcwlights:", "luminax:")
 LIGHT_EXACT = frozenset({"minecraft:light", "minecraft:glowstone", "minecraft:crying_obsidian"})
-LIGHT_R = 7  # a floor tile further (Manhattan) than this from every light counts as dark
+LIGHT_R = 14  # MC 1.21 mob-spawn threshold (block light 0): only flag truly pitch-black interiors
 DARK_FRAC, DARK_MIN = 0.15, 6
 CHOKE_FRAC = 0.25
-PENALTY = {"door": 20, "entrance": 20, "floor": 20, "pad": 20, "multiblock": 15, "dark": 10, "choked": 10,
+PENALTY = {"door": 20, "entrance": 20, "floor": 20, "pad": 20, "multiblock": 15, "dark": 5, "choked": 10,
            "headroom": 10}
 H4 = ((1, 0), (-1, 0), (0, 1), (0, -1))
 SIDE_N = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0)}

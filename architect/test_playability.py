@@ -129,7 +129,7 @@ SCORES["dark"] = rep4.score
 dark = [w for w in rep4.warnings if "dark interior floor tiles" in w]
 check("dark interior flagged", len(dark) == 1 and dark[0].startswith("barn: "), rep4.warnings)
 check("dark tiles counted in metrics", rep4.metrics["nodes"]["barn"]["dark"] >= 6, rep4.metrics["nodes"]["barn"])
-check("dark costs 10", rep4.score == 90 and reach_warnings(rep4) == [], (rep4.score, rep4.warnings))
+check("dark costs 5", rep4.score == 95 and reach_warnings(rep4) == [], (rep4.score, rep4.warnings))
 LAMPS = {"id": "lamps", "kind": "boxes", "at": [0, 0, 0],  # chain + hanging lantern every 4 blocks
          "params": {"palette": {"l": "minecraft:lantern[hanging=true]", "c": "minecraft:chain"},
                     "blocks": [[x, y, z, k] for x in (4, 8, 12, 16) for z in (4, 8, 12) for y, k in ((4, "l"), (5, "c"))]}}
