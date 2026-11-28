@@ -13,7 +13,9 @@ plus checks (floating nodes, overlaps, blocks the pack lacks) and a compact desc
 "$role" strings in params are replaced with the resolved kit block ("$trim[axis=y]" keeps the state).
 apply_patch() edits a scene with set_node / add_node / patch_node / remove_node / set_palette / set_scene ops;
 CompileResult.diff() says which ghosts to redraw. `motif` nodes are the motifs.py set pieces (clock, porch, crane, ...),
-oriented and sized from the anchor they attach to; from_design_spec() turns a design.py spec into a Scene.
+oriented and sized from the anchor they attach to; from_design_spec() turns a design.py spec into a Scene;
+from_campus_ghosts() turns a campus.build() ghost list into `anchor` nodes (hub, tower, wing_*, ...: their faces, no
+blocks) so scene_patch can attach details to a campus that is already in the world.
 """
 from __future__ import annotations
 
@@ -36,11 +38,16 @@ import palettes  # noqa: E402
 import motifs  # noqa: E402
 
 VERSION = 1
-KINDS = ("structure", "platform", "bridge", "slope", "spire", "shape", "multiblock", "boxes", "motif")
+KINDS = ("structure", "platform", "bridge", "slope", "spire", "shape", "multiblock", "boxes", "motif", "anchor")
 MASSING = {"structure": massing.structure, "platform": massing.platform, "bridge": massing.bridge,
            "slope": massing.slope, "spire": massing.spire}
 DEFAULT_TAG = {"structure": "volume", "platform": "platform", "bridge": "part", "slope": "part", "spire": "part",
-               "shape": "part", "multiblock": "multiblock", "boxes": "prop", "motif": "motif"}
+               "shape": "part", "multiblock": "multiblock", "boxes": "prop", "motif": "motif", "anchor": "anchor"}
+# anchor nodes: blocks that already exist in the world (a campus ghost) seen as bounds + named faces. They emit no ghost.
+FACE_NORMAL = {"top": (0, 1, 0), "roof_deck": (0, 1, 0), "floor": (0, 1, 0), "bottom": (0, -1, 0), "ground": (0, 0, 0),
+               "center": (0, 0, 0), "interior": (0, 0, 0), "wall:north": (0, 0, -1), "wall:south": (0, 0, 1),
+               "wall:east": (1, 0, 0), "wall:west": (-1, 0, 0)}
+SUPPORT_FACES = ("top", "roof_deck", "floor", "bottom", "ground", "wall:north", "wall:south", "wall:east", "wall:west")
 NODE_KEYS = ("id", "kind", "tag", "at", "attach", "kit", "roles", "params", "anchors", "floating")
 SCENE_KEYS = ("version", "id", "origin", "kit", "roles", "ground_y", "nodes")
 ATTACH_KEYS = ("target", "surface", "align", "align_y", "offset", "side", "clip")
@@ -57,7 +64,9 @@ kinds: structure | platform | bridge | slope | spire (massing styled volumes), s
 params.shape=<kind>), multiblock (params.kind=<crafting_cpu|controller_frame|...>), boxes (params palette/boxes/blocks),
 motif (params.motif=<clock|gear|porch|blade_sign|balcony|smokestack|pipe_rack|timber_frame|pagoda|crane|water_tank|
 landing_pad>, size?, pos?, level?: attach wall motifs to wall:<side> / door:<side>, roof motifs to roof_deck / top;
-side, wall length and roof size come from the anchor).
+side, wall length and roof size come from the anchor),
+anchor (existing blocks, e.g. a campus wing: params.bounds=[x0,y0,z0,x1,y1,z1] + params.faces={name: box}; emits nothing,
+other nodes attach to its faces and count as supported by them; from_campus_ghosts() makes these).
 "$role" in params = the kit block for that role ("$glass", "$trim[axis=y]").
 Anchors on every node: top, bottom, ground, center, interior, roof_deck, floor, wall:north|south|east|west;
 structures add floor[i] (per storey), door:<side>, pad[i] (ground-floor rooms of params.program[0]).
@@ -544,6 +553,13 @@ class Scene:
                 except palettes.PaletteError as e:
                     raise SceneError(f"node {nid!r}: {e}") from None
             K = {r: v["block"] for r, v in reports[key].items()}
+            if n.kind == "anchor":  # existing blocks: bounds + faces only, nothing to generate or send
+                lo, hi, anchors, info = _gen_anchor(n)
+                anchors.update(copy.deepcopy(n.anchors))
+                geo[nid] = {"spec": {"palette": {}, "boxes": [], "blocks": []}, "info": info, "cells": {}, "big": [],
+                            "lo": lo, "hi": hi, "anchors": anchors, "kit": kit, "fallbacks": [], "full": {},
+                            "facade": None, "K": K, "anchor": True}
+                continue
             if n.kind == "motif":  # sized and oriented from its target (generated earlier: order puts targets first)
                 spec, info, params, extra = _gen_motif(n, kit, K, geo, avail)
             else:
@@ -596,7 +612,7 @@ class Scene:
             local_anchors[nid] = {k: _shift(v, origin) for k, v in g["anchors"].items()}
         world_cells = {nid: {(x + local_origin[nid][0], y + local_origin[nid][1], z + local_origin[nid][2])
                              for (x, y, z) in geo[nid]["cells"]} for nid in order}
-        floating, overlaps = _checks(self, world_cells, geo, local_origin)
+        floating, overlaps = _checks(self, world_cells, geo, local_origin, local_anchors)
         so = self.origin
         ghosts = []
         for n in self.nodes:
@@ -604,7 +620,8 @@ class Scene:
             wo = [so[i] + o[i] for i in range(3)]
             ghosts.append({
                 "id": n.id, "ghost_id": f"{self.id}/{n.id}", "kind": n.kind, "tag": n.tag or DEFAULT_TAG[n.kind],
-                "kit": g["kit"], "origin": wo, "palette": g["spec"]["palette"], "boxes": g["spec"]["boxes"],
+                "emit": not g.get("anchor"), "kit": g["kit"], "origin": wo, "palette": g["spec"]["palette"],
+                "boxes": g["spec"]["boxes"],
                 "blocks": g["spec"]["blocks"], "count": len(g["cells"]),
                 "bounds": {"min": [wo[i] + g["lo"][i] for i in range(3)], "max": [wo[i] + g["hi"][i] for i in range(3)],
                            "size": [g["hi"][i] - g["lo"][i] + 1 for i in range(3)]},
@@ -804,6 +821,38 @@ def _cells(spec, nid):
 def _bounds(cells, big):
     pts = list(cells) + [p for bb in big for p in bb]
     return [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+
+
+def _vec6(v, what) -> list:
+    if not isinstance(v, (list, tuple)) or len(v) != 6:
+        raise SceneError(f"{what}: expected [x0, y0, z0, x1, y1, z1], got {v!r}")
+    return [_int(a, what) for a in v]
+
+
+def _gen_anchor(n: "Node"):
+    """kind anchor: params {bounds: [x0,y0,z0,x1,y1,z1], faces?: {top|roof_deck|floor|wall:<side>|...: box}, info?}
+    (node-local, like every other node). -> (lo, hi, anchors, info). The bounding-box anchors fill in whatever
+    `faces` leaves out; a face box replaces the box anchor of that name (same normal)."""
+    where = f"node {n.id!r} (anchor)"
+    p = n.params
+    _unknown_keys(p, ("bounds", "faces", "info"), where)
+    b = _vec6(p.get("bounds"), f"{where} bounds")
+    lo, hi = b[:3], b[3:]
+    if any(lo[i] > hi[i] for i in range(3)):
+        raise SceneError(f"{where}: bounds min must not exceed max, got {b}", n.id)
+    anchors = _box_anchors(lo, hi)
+    faces = p.get("faces") or {}
+    if not isinstance(faces, dict):
+        raise SceneError(f"{where}: faces must be an object {{name: [x0,y0,z0,x1,y1,z1]}}", n.id)
+    for name, f in faces.items():
+        cn = canon_surface(name)
+        if cn not in FACE_NORMAL:
+            raise SceneError(f"{where}: unknown face {name!r}{_suggest(cn, FACE_NORMAL)}; faces: {list(FACE_NORMAL)}", n.id)
+        f = _vec6(f, f"{where} face {name}")
+        anchors[cn] = _anchor([min(f[i], f[i + 3]) for i in range(3)], [max(f[i], f[i + 3]) for i in range(3)],
+                              FACE_NORMAL[cn])
+    info = p.get("info")
+    return lo, hi, anchors, info if isinstance(info, str) else None
 
 
 # ------------------------------------------------------------------------------------------ motifs
@@ -1429,9 +1478,26 @@ def anchor_names(anchors: dict) -> str:
 
 # ------------------------------------------------------------------------------------------ checks
 
-def _checks(scene: Scene, world_cells, geo, local_origin):
+def _near_box(c, lo, hi) -> bool:
+    """Is cell c inside the box lo..hi or 6-face adjacent to it (Manhattan distance to the box <= 1)?"""
+    return (max(lo[0] - c[0], 0, c[0] - hi[0]) + max(lo[1] - c[1], 0, c[1] - hi[1])
+            + max(lo[2] - c[2], 0, c[2] - hi[2])) <= 1
+
+
+def _touches_anchor(cells, boxes) -> bool:
+    """Does any cell touch one of the support boxes? Boxes are first narrowed to those near the cells' bounds."""
+    if not cells or not boxes:
+        return False
+    lo = [min(c[i] for c in cells) - 1 for i in range(3)]
+    hi = [max(c[i] for c in cells) + 1 for i in range(3)]
+    near = [(a, b) for a, b in boxes if all(a[i] <= hi[i] and b[i] >= lo[i] for i in range(3))]
+    return bool(near) and any(_near_box(c, a, b) for c in cells for a, b in near)
+
+
+def _checks(scene: Scene, world_cells, geo, local_origin, local_anchors=None):
     """floating: nodes not connected (6-face contact or overlap, through other nodes) to one that stands on the
-    ground. overlaps: [{a, b, cells}] for node pairs sharing cells."""
+    ground. overlaps: [{a, b, cells}] for node pairs sharing cells. `anchor` nodes (blocks already in the world) are
+    supported themselves, and anything touching one of their faces (top, roof_deck, floor, walls, ground) is too."""
     owner: dict = {}
     for nid, cs in world_cells.items():
         for c in cs:
@@ -1455,9 +1521,12 @@ def _checks(scene: Scene, world_cells, geo, local_origin):
                         if m != nid:
                             adj[nid].add(m)
     idx = scene.index()
+    faces = [(a["min"], a["max"]) for nid, g in geo.items() if g.get("anchor")
+             for k, a in (local_anchors or {}).get(nid, {}).items() if k in SUPPORT_FACES]
     seeds = [nid for nid, cs in world_cells.items()
-             if idx[nid].floating or geo[nid]["big"]
-             or (geo[nid]["lo"][1] + local_origin[nid][1]) <= scene.ground_y]
+             if idx[nid].floating or geo[nid]["big"] or geo[nid].get("anchor")
+             or (geo[nid]["lo"][1] + local_origin[nid][1]) <= scene.ground_y
+             or (faces and not geo[nid].get("anchor") and _touches_anchor(cs, faces))]
     seen, todo = set(seeds), list(seeds)
     while todo:
         cur = todo.pop()
@@ -1502,6 +1571,8 @@ class CompileResult:
         """One ghost_set argument dict per node. compact: block states move into the palette (short keys)."""
         out = []
         for g in self.ghosts:
+            if not g.get("emit", True):  # anchor nodes are already in the world
+                continue
             pal, boxes, blocks = dict(g["palette"]), [list(b) for b in g["boxes"]], [list(b) for b in g["blocks"]]
             if compact:
                 keys: dict[str, str] = {v: k for k, v in pal.items()}
@@ -1524,7 +1595,8 @@ class CompileResult:
 
     def hashes(self) -> dict[str, str]:
         return {g["ghost_id"]: hashlib.sha1(json.dumps([g["origin"], g["palette"], g["boxes"], g["blocks"]],
-                                                       sort_keys=True).encode()).hexdigest() for g in self.ghosts}
+                                                       sort_keys=True).encode()).hexdigest()
+                for g in self.ghosts if g.get("emit", True)}
 
     def diff(self, prev: "CompileResult | None") -> dict:
         """What to send after an edit: set = ghosts new or changed, clear = ghosts gone, keep = unchanged."""
@@ -1556,8 +1628,9 @@ class CompileResult:
             else:
                 where = f"at {g['origin']}"
             kit = f" kit {g['kit']}" if g["kit"] != self.kit else ""
+            made = f"{g['count']} blocks" if g.get("emit", True) else "already in the world, not re-sent"
             lines.append(f"- {g['id']} [{g['kind']}/{g['tag']}]{kit} {where}: size {size}, "
-                         f"bounds {b['min']}..{b['max']}, {g['count']} blocks")
+                         f"bounds {b['min']}..{b['max']}, {made}")
             if g["info"] and isinstance(g["info"], str):
                 lines.append(f"    {g['info']}")
             if verbose:
@@ -1908,6 +1981,200 @@ def from_design_spec(spec: dict, origin=(0, 0, 0), id: str = "design", notes: li
             fnodes = [n for n in fnodes if n["id"] != bad]
     sc.origin = _vec(list(origin), "origin")
     return sc
+
+
+# ------------------------------------------------------------------------------------------ campus ghosts -> scene
+
+CAMPUS_KINDS = ("platform", "hub", "tower", "wing", "gallery", "airdock")
+
+
+def _campus_kind(g) -> str | None:
+    """What a campus ghost is: platform | hub | tower | wing | gallery | airdock, or None for scenery (halls, grounds,
+    features, tiers, stairs: they get no anchors). meta.kind wins; the spine layout has no meta, so ids decide."""
+    gid = str(g.get("id") or "")
+    mk = (g.get("meta") or {}).get("kind")
+    if mk is not None:
+        return mk if mk in CAMPUS_KINDS else None
+    if gid in ("platform", "hub", "airdock"):
+        return gid
+    if gid == "tower" or gid.startswith("tower_"):
+        return "tower"
+    if gid == "wing" or gid.startswith("wing_"):
+        return "wing"
+    if gid.startswith("gallery"):
+        return "gallery"
+    return None
+
+
+def _largest_rect(cells) -> tuple | None:
+    """Largest axis-aligned rectangle (x0, z0, x1, z1) made only of the given (x, z) cells (histogram method)."""
+    if not cells:
+        return None
+    x0 = min(c[0] for c in cells)
+    x1 = max(c[0] for c in cells)
+    z0 = min(c[1] for c in cells)
+    z1 = max(c[1] for c in cells)
+    w = x1 - x0 + 1
+    h = [0] * w
+    best, area = None, 0
+    for z in range(z0, z1 + 1):
+        for i in range(w):
+            h[i] = h[i] + 1 if (x0 + i, z) in cells else 0
+        stack: list[tuple[int, int]] = []  # (start index, height), heights strictly increasing
+        for i in range(w + 1):
+            cur = h[i] if i < w else 0
+            start = i
+            while stack and stack[-1][1] >= cur:
+                s_i, s_h = stack.pop()
+                if s_h * (i - s_i) > area:
+                    area, best = s_h * (i - s_i), (x0 + s_i, z - s_h + 1, x0 + i - 1, z)
+                start = s_i
+            stack.append((start, cur))
+    return best
+
+
+def _bbox_xz(cells) -> tuple:
+    xs = [c[0] for c in cells]
+    zs = [c[1] for c in cells]
+    return min(xs), min(zs), max(xs), max(zs)
+
+
+def _campus_faces(by_y: dict, kind: str, deck_hint) -> tuple[dict, list, list]:
+    """Faces of a campus part from its real blocks (node-local): (faces {name: [x0,y0,z0,x1,y1,z1]}, lo, hi).
+    top = the highest layer; roof_deck (wings and hubs) = the biggest flat rectangle with open sky above it, found
+    from the roof slab (the highest layer that covers most of the footprint; campus meta.deck_y is that slab or the
+    layer above it) upwards: the deck of a flat roof, the lid of a mansard, else top; floor = the ground slab;
+    wall:<side> = the outermost plane within 3 of that side of the box that holds real wall (>= a quarter of the
+    densest plane: the facade piers, not the thin skirt or cornice one block further out)."""
+    ys = sorted(by_y)
+    fl, hy = ys[0], ys[-1]
+    allc = set().union(*by_y.values())
+    bx0, bz0, bx1, bz1 = _bbox_xz(allc)
+    top = _bbox_xz(by_y[hy])
+    faces = {"top": [top[0], hy, top[1], top[2], hy, top[3]]}
+    base = len(by_y[fl])
+    deck = None
+    if kind in ("wing", "hub", "gallery"):
+        cand = [y for y in ys if y >= fl + 2 and len(by_y[y]) >= 0.75 * base]
+        deck = cand[-1] if cand else (deck_hint if deck_hint in by_y and deck_hint > fl else None)
+    tr = _largest_rect(by_y[hy])  # nothing flat to stand on (tower, platform, gallery, pitched roof): the top layer
+    faces["roof_deck"] = [tr[0], hy, tr[1], tr[2], hy, tr[3]] if tr else list(faces["top"])
+    if deck is not None and kind in ("wing", "hub"):
+        # the highest flat part with open sky above it: the parapet-ringed deck of a flat roof, the lid of a mansard
+        colmax = {c: y for y in ys for c in by_y[y]}
+        for lay in range(hy, deck - 1, -1):
+            r = _largest_rect({c for c, m in colmax.items() if m == lay})
+            if r and min(r[2] - r[0], r[3] - r[1]) >= 2:  # at least 3 x 3
+                faces["roof_deck"] = [r[0], lay, r[1], r[2], lay, r[3]]
+                break
+    if kind in ("platform", "airdock"):
+        faces["floor"] = list(faces["top"])
+    else:
+        r = _largest_rect(by_y[fl])
+        w, d = r[2] - r[0] + 1, r[3] - r[1] + 1
+        k = 2 if min(w, d) >= 7 else 0  # inside the wall ring
+        faces["floor"] = [r[0] + k, fl, r[1] + k, r[2] - k, fl, r[3] - k]
+    y_hi = deck if deck is not None else hy
+    count: dict = {}
+    pts: dict = {}
+    for y in ys:
+        if y <= fl or y > y_hi:
+            continue
+        for (x, z) in by_y[y]:
+            for ax, v, cand in ((0, x, (bx0, bx0 + 1, bx0 + 2, bx1, bx1 - 1, bx1 - 2)),
+                                (2, z, (bz0, bz0 + 1, bz0 + 2, bz1, bz1 - 1, bz1 - 2))):
+                if v in cand:
+                    count[(ax, v)] = count.get((ax, v), 0) + 1
+                    o = pts.setdefault((ax, v), [x, z, x, z, y, y])  # x0 z0 x1 z1 ymin ymax
+                    o[0], o[1], o[2], o[3] = min(o[0], x), min(o[1], z), max(o[2], x), max(o[3], z)
+                    o[4], o[5] = min(o[4], y), max(o[5], y)
+
+    def plane(ax, order):  # outermost candidate holding a real wall (>= a quarter of the densest plane): not the skirt
+        peak = max((count.get((ax, v), 0) for v in order), default=0)
+        return next((v for v in order if peak and count.get((ax, v), 0) * 4 >= peak), None)
+    for name, ax, order, fallback in (("wall:north", 2, (bz0, bz0 + 1, bz0 + 2), bz0),
+                                      ("wall:south", 2, (bz1, bz1 - 1, bz1 - 2), bz1),
+                                      ("wall:west", 0, (bx0, bx0 + 1, bx0 + 2), bx0),
+                                      ("wall:east", 0, (bx1, bx1 - 1, bx1 - 2), bx1)):
+        v = plane(ax, order)
+        if v is None:
+            faces[name] = ([bx0, fl, fallback, bx1, y_hi, fallback] if ax == 2
+                           else [fallback, fl, bz0, fallback, y_hi, bz1])
+            continue
+        o = pts[(ax, v)]
+        top_y = deck if deck is not None else o[5]
+        faces[name] = [o[0], fl, v, o[2], top_y, v] if ax == 2 else [v, fl, o[1], v, top_y, o[3]]
+    return faces, [bx0, fl, bz0], [bx1, hy, bz1]
+
+
+def _safe_campus_roles(kit, roles) -> dict:
+    """The role overrides the palette resolver accepts for this kit (campus roles may carry names or blocks a scene
+    does not know: drop what fails instead of failing the whole scene)."""
+    out = {}
+    if not isinstance(roles, dict):
+        return out
+    for k, v in roles.items():
+        try:
+            palettes.resolve_report(kit, None, {k: v})
+        except Exception:
+            continue
+        out[k] = copy.deepcopy(v)
+    return out
+
+
+def from_campus_ghosts(ghosts, *, id: str = "campus", kit: str = "station_white", origin=(0, 0, 0),
+                       roles: dict | None = None) -> Scene:
+    """A campus.build() ghost list -> a Scene of `anchor` nodes (hub, tower, wing_*, gallery_*, platform, airdock).
+
+    The campus ghosts are already in the world, so the scene holds no blocks: each node is `at` its ghost origin
+    (scene-local, relative to `origin`, the world position of the campus site) with `params.bounds` and the semantic
+    faces measured from the real blocks, and compiles to anchors only (nothing is re-sent). A scene_patch can then
+    attach motifs, spires, shapes, multiblocks, props or whole new structures to `wing_storage.roof_deck`,
+    `hub.wall:south`, `tower.top`, `wing_tech.floor` ... instead of doing world arithmetic, and the floating check
+    counts those faces as support. The tower's segments (tower, tower_mid*, tower_top, trim, gears) are one `tower`
+    node, so `tower.top` is the very top. Scenery ghosts (halls, grounds, features, tiers, stairs) get no node.
+    Ghost ids are "<id>/<node>" like the campus tool's, so a later set_node with a node's id replaces that ghost."""
+    kit = kit if kit in palettes.list_kits() else "station_white"
+    groups: dict[str, dict] = {}
+    for g in ghosts or []:
+        kind = _campus_kind(g)
+        if kind is None or not g.get("blocks"):
+            continue
+        nid = "tower" if kind == "tower" else str(g["id"])
+        gr = groups.setdefault(nid, {"kind": kind, "ghosts": []})
+        gr["ghosts"].append(g)
+    nodes = []
+    for nid, gr in groups.items():
+        prim = next((g for g in gr["ghosts"] if g["id"] == nid), gr["ghosts"][0])
+        meta = prim.get("meta") or {}
+        at = [int(v) for v in prim["origin"]]
+        cells: dict = {}
+        for g in gr["ghosts"]:
+            o = g["origin"]
+            for b in g["blocks"]:
+                c = (int(o[0]) + int(b[0]) - at[0], int(o[1]) + int(b[1]) - at[1], int(o[2]) + int(b[2]) - at[2])
+                if _is_air(_state_of(b[3], {})):
+                    cells.pop(c, None)
+                else:
+                    cells[c] = True
+        if not cells:
+            continue
+        by_y: dict[int, set] = {}
+        for (x, y, z) in cells:
+            by_y.setdefault(y, set()).add((x, z))
+        hint = meta["deck_y"] - at[1] if isinstance(meta.get("deck_y"), int) else None
+        faces, lo, hi = _campus_faces(by_y, gr["kind"], hint)
+        bits = [f"campus {gr['kind']}"]
+        if meta.get("roof"):
+            bits.append(f"roof {meta['roof']}")
+        if meta.get("door"):
+            bits.append(f"door {meta['door']}")
+        if gr["kind"] == "tower" and len(gr["ghosts"]) > 1:
+            bits.append("segments " + "+".join(sorted(g["id"] for g in gr["ghosts"])))
+        nodes.append({"id": nid, "kind": "anchor", "tag": gr["kind"], "at": at,
+                      "params": {"bounds": lo + hi, "faces": faces, "info": ", ".join(bits)}})
+    return Scene.from_dict({"version": VERSION, "id": id, "origin": [int(v) for v in origin], "kit": kit,
+                            "roles": _safe_campus_roles(kit, roles), "nodes": nodes})
 
 
 if __name__ == "__main__":

@@ -156,6 +156,12 @@ ghosts that changed, so iterating ("make the hall wider", "move the porch", "swa
   ground_y?}. All ops apply or none do. Use it for every change to a scene instead of calling scene_set again.
 - Use campus for a full multi-wing base, and shapes / multiblock / ghost_set for one-off parts and details; they all
   keep working next to scenes (give them other ghost id prefixes than the scene id).
+- A campus call also saves a scene (id = the campus area): its nodes platform, hub, tower, wing_<name>, gallery_*, airdock
+  are `anchor` nodes, the campus ghosts that are already in the world, with top, roof_deck, floor and wall:<side>
+  anchors (nothing is re-sent). Add details with scene_patch add_node attached to them: {id:"dish", kind:"shape"|"spire"|
+  "motif"|"multiblock"|"boxes"|"structure", params:{...}, attach:{target:"wing_storage", surface:"roof_deck"}} or a clock
+  on hub.wall:south, a spire on tower.top. Never compute world coordinates for those; only the new ghosts are sent.
+  roof_deck is the free flat part of the slab (under a pitched or mansard roof: attach to top instead).
 
 ## Workflow
 1. Read the request. Call plan(action=get). For a new area, write a plan first with plan(action=set): areas,
@@ -176,10 +182,12 @@ ghosts that changed, so iterating ("make the hall wider", "move the porch", "swa
    For a base, retain the kit's default campus archetype unless the PLAYER explicitly asks for another layout.
    Do not switch to spine during palette/cost fixes; keep the existing layout and room coordinates.
    Preserve generated grass, gardens, covered halls, tiers and stairs. Never replace the platform with a full paving slab.
-   The campus result lists every ghost's WORLD bounds (world_min/world_max), roof_deck_y and door_side: build extra
-   details (chimneys, pipes, spires, signs, props) with coordinates taken from those numbers, touching a wall face,
-   a roof deck (y = roof_deck_y+1) or the ground (y = site_min.y+1) so they attach on the first try. Floating parts
-   are dropped; the drop report gives nearest_building_block and move_by_approx.
+   The campus result lists every ghost's WORLD bounds (world_min/world_max), roof_deck_y and door_side, and saves hub,
+   tower and each wing as scene anchors: attach extra details (chimneys, pipes, spires, signs, motifs, props, multiblocks)
+   with scene_patch add_node + attach {target:"wing_storage", surface:"roof_deck|wall:south|top|floor"}; no coordinates,
+   nothing floats. Only for parts a scene cannot express use ghost_set with coordinates taken from those numbers,
+   touching a wall face, a roof deck (y = roof_deck_y+1) or the ground (y = site_min.y+1) so they attach on the first
+   try. Floating parts are dropped; the drop report gives nearest_building_block and move_by_approx.
    Defaults: steampunk spine, hextech radial, gothic cloister, station_white linear, solarpunk terraces.
    For a base, start with ONE campus call: list the player's mods as wings (AE2 wing, Create/tech wing,
    processing wing, magic wing, farming...), each with a mod_room per mod plus one expansion room. Then make it
@@ -263,7 +271,7 @@ LOCAL_TOOLS = [
      "(stepped tiers, retaining walls, stairs). Override with layout. Every wing joins the hub by a covered hall "
      "(pier + glass roof). Wings get varied roofs (gable, hip, barrel, sawtooth, planted garden...) and the tower a "
      "kit profile. Recessed glass bays with varied spacing, wing colours, "
-     "large yards/gardens, and optional landmark tower with elevator. Returns for every ghost its world_min/world_max, floor_y, roof_deck_y and door_side, plus site_min/site_max: use them to attach extra details. "
+     "large yards/gardens, and optional landmark tower with elevator. Returns for every ghost its world_min/world_max, floor_y, roof_deck_y and door_side, plus site_min/site_max, and saves hub / tower / wing_<name> as scene anchors: attach extra details with scene_patch add_node attach {target, surface: roof_deck|wall:south|top|floor} instead of using these numbers. "
      "Wing: {name, rooms:[kinds], size:s|m|l, floors:1|2, floor_h, upper:[kinds], roof:flat|mansard|dome|crown|gable|gable_steep|hip|hip_steep|spire|barrel|sawtooth|garden, roles:{material overrides}}. "
      "Rooms: mod_room:ae2|create|power|processing|magic|farming|mekanism|powah|bigreactors|industrialforegoing|ars_nouveau|occultism|mysticalagriculture|productivebees|enderio (or arbitrary theme; mekanism/powah/bigreactors/create/industrialforegoing/ars_nouveau/occultism/mysticalagriculture/productivebees/enderio are registered mods with real machines on every pad), expansion, storage, workshop, living, lab, hall. "
      "home=true adds a home wing. Personalise with attached details and multiblocks using returned world origins; keep aisles clear.",
@@ -523,7 +531,8 @@ class Architect:
             self.guard.record(a["id"], a, True)
         try:
             have = {g.get("id") for g in self.mcp.json("ghost_list", {}).get("ghosts", [])}
-            self._scene_unsent |= {g["ghost_id"] for g in res.ghosts if g["ghost_id"] not in have}
+            self._scene_unsent |= {g["ghost_id"] for g in res.ghosts
+                                   if g.get("emit", True) and g["ghost_id"] not in have}
         except Exception:
             pass
 
@@ -598,6 +607,35 @@ class Architect:
         info = work.apply_patch(ops)  # atomic; raises SceneError and leaves the saved scene untouched
         extra = {k: v for k, v in info.items() if v}
         return self._scene_push(work, {"patched": extra} if extra else None)
+
+    def _campus_scene(self, a: dict, ghosts: list, origin: list) -> dict | None:
+        """After a campus call: wrap its ghosts as anchor nodes (hub, tower, wing_*, ...) and make that the active scene
+        (scene.json), so the next scene_patch can attach details to their roof_deck / wall:<side> / top / floor. The
+        campus ghosts are already in the game: the scene re-sends nothing. None if it could not be built."""
+        sid = re.sub(r"[\s/]+", "_", str(a["area"])).strip("_") or "campus"
+        try:
+            sc = scene_ir.from_campus_ghosts(ghosts, id=sid, kit=str(a["kit"]).lower(), origin=origin,
+                                             roles=a.get("roles"))
+            if not sc.nodes:
+                return None
+            res = sc.compile()  # anchors only: no registry call, nothing to draw
+        except Exception as e:
+            print(f"  (campus scene not saved: {e})", flush=True)
+            return None
+        prev = self._last_scene_compile
+        old = prev.scene_id if prev is not None and any(g.get("emit", True) for g in prev.ghosts) else None
+        self.scene_file.write_text(sc.to_json(), "utf-8")
+        self._scene, self._last_scene_compile = sc, res
+        self._scene_unsent = set()
+        out = {"id": sc.id, "nodes": [n.id for n in sc.nodes],
+               "anchors": "top roof_deck floor wall:north|south|east|west (+ bottom ground center)",
+               "how": ("Attach extra details with scene_patch add_node {id, kind: motif|spire|shape|multiblock|boxes|"
+                       "structure, params, attach:{target:'wing_<name>'|'hub'|'tower', surface:'roof_deck'|'wall:south'|"
+                       "'top'|'floor', align?, offset?}} instead of world coordinates; only the new ghosts are sent. "
+                       "roof_deck is the flat slab (pitched or mansard roof above it: use top).")}
+        if old:
+            out["replaced_scene"] = old
+        return out
 
     def clear_hits_protected(self, gid: str) -> bool:
         return any(k == gid or gid == "*" or (gid.endswith("/") and k.startswith(gid)) for k in self.protected)
@@ -721,7 +759,9 @@ class Architect:
                     self.active_mods.append(t)
             allmin = [min(r["world_min"][i] for r in rep) for i in range(3)]
             allmax = [max(r["world_max"][i] for r in rep) for i in range(3)]
+            scene_rep = self._campus_scene(a, ghosts, [ox, oy, oz])
             return json.dumps({"ghosts": rep, "floor_y": oy + campus.STEPS + 1, "site_min": allmin, "site_max": allmax,
+                               **({"scene": scene_rep} if scene_rep else {}),
                                **({"site": {k: v for k, v in site_rep.items() if k != "origin"},
                                    "site_note": "Placed on surveyed terrain at origin " + str(site_rep["origin"]) + ". " + site_rep["summary"]
                                                 + ". Mention the foundations (fill/cut) and the trees to clear in your summary; ghosts never remove blocks."}
