@@ -9,7 +9,8 @@ either absolutely (`at`, scene-local) or by attaching to a named anchor of anoth
 
 so the model never does world arithmetic. compile() runs the generators (pure Python, deterministic, no Minecraft),
 solves the attachments, and returns one ghost spec per node ({id, origin, palette, boxes, blocks, bounds, anchors})
-plus checks (floating nodes, overlaps, blocks the pack lacks) and a compact describe() for the model.
+plus checks (floating nodes, overlaps, blocks the pack lacks, playability.py walk-in/floors/pads/lighting score) and a
+compact describe() for the model.
 "$role" strings in params are replaced with the resolved kit block ("$trim[axis=y]" keeps the state).
 apply_patch() edits a scene with set_node / add_node / patch_node / remove_node / set_palette / set_scene ops;
 CompileResult.diff() says which ghosts to redraw. `motif` nodes are the motifs.py set pieces (clock, porch, crane, ...),
@@ -36,6 +37,7 @@ import interiors  # noqa: E402
 import multiblocks  # noqa: E402
 import palettes  # noqa: E402
 import motifs  # noqa: E402
+import playability  # noqa: E402
 
 VERSION = 1
 KINDS = ("structure", "platform", "bridge", "slope", "spire", "shape", "multiblock", "boxes", "motif", "anchor")
@@ -635,11 +637,16 @@ class Scene:
             warnings.append(("dropped" if on_missing == "drop" else "not in this pack") + ": " +
                             ", ".join(sorted(missing)))
         scene_rep = palettes.resolve_report(self.kit, avail, self.roles)
-        return CompileResult(scene_id=self.id, origin=list(so), kit=self.kit,
-                             palette={r: v["block"] for r, v in scene_rep.items()},
-                             fallbacks=palettes.fallbacks(scene_rep), ghosts=ghosts, order=order,
-                             floating=floating, overlaps=overlaps, missing_blocks=dict(sorted(missing.items())),
-                             warnings=warnings, local_origin=local_origin)
+        res = CompileResult(scene_id=self.id, origin=list(so), kit=self.kit,
+                            palette={r: v["block"] for r, v in scene_rep.items()},
+                            fallbacks=palettes.fallbacks(scene_rep), ghosts=ghosts, order=order,
+                            floating=floating, overlaps=overlaps, missing_blocks=dict(sorted(missing.items())),
+                            warnings=warnings, local_origin=local_origin, ground_y=so[1] + self.ground_y)
+        try:  # walk-in / floors / pads / multiblock access / dark rooms (playability.py): advisory, never fails a compile
+            res.playability = playability.check_scene(res)
+        except Exception as e:  # noqa: BLE001
+            res.playability = playability.PlayabilityReport(score=-1, warnings=[f"check failed: {e}"])
+        return res
 
 
 OPS = ("set_node", "add_node", "patch_node", "remove_node", "set_palette", "set_scene")
@@ -1556,6 +1563,8 @@ class CompileResult:
     missing_blocks: dict  # block id -> spec entries (only with available_blocks)
     warnings: list
     local_origin: dict = field(default_factory=dict, repr=False)  # scene-local node origins
+    ground_y: int | None = None  # world y of the ground (terrain at or below it is solid)
+    playability: "playability.PlayabilityReport | None" = field(default=None, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -1609,7 +1618,8 @@ class CompileResult:
               for g in self.ghosts]
         return {"scene": self.scene_id, "origin": self.origin, "kit": self.kit, "palette": self.palette,
                 "fallbacks": self.fallbacks, "order": self.order, "ghosts": gs, "floating": self.floating,
-                "overlaps": self.overlaps, "missing_blocks": self.missing_blocks, "warnings": self.warnings}
+                "overlaps": self.overlaps, "missing_blocks": self.missing_blocks, "warnings": self.warnings,
+                "playability": self.playability.to_dict() if self.playability else None}
 
     def describe(self, verbose: bool = False) -> str:
         """Compact summary for the model: node ids, placement, bounds and anchor names. No block dumps."""
@@ -1645,6 +1655,8 @@ class CompileResult:
         if len(top) > 6:
             miss += f", +{len(top) - 6} more"
         lines.append(f"checks: floating {self.floating or 'none'}; overlaps {ov}; missing {miss}")
+        if self.playability is not None:
+            lines.append(self.playability.summary())
         return "\n".join(lines)
 
 
