@@ -143,8 +143,8 @@ public final class GhostArea {
     /** Survey + score + draw. Blocking (call off the game thread). target: look | here | x,z; layout optional. */
     public static Area preview(String style, String target, Integer x, Integer z, String layout) {
         style = style == null ? "" : style.toLowerCase(Locale.ROOT).trim();
-        if (!GhostGenerate.STYLES.contains(style))
-            throw new McpServer.ToolError("unknown style '" + style + "'. Styles: " + String.join(", ", GhostGenerate.STYLES));
+        if (!GhostGenerate.styles().contains(style))
+            throw new McpServer.ToolError("unknown style '" + style + "'. Styles: " + String.join(", ", GhostGenerate.styles()));
         Object[] r = WorldSurvey.surveyAt(target, x, z, SURVEY_RADIUS, SURVEY_STEP);
         WorldSurvey.Target t = (WorldSurvey.Target) r[0];
         WorldSurvey.Result sv = (WorldSurvey.Result) r[1];
@@ -241,9 +241,9 @@ public final class GhostArea {
                         + "foundations/terracing, red = blocked/water. action: preview (default) | move (dx,dz) | rotate | clear | status. "
                         + "target: look (crosshair, default) | here | x,z. Then ghost_generate with use_area=true builds in it.",
                 J.Schema.of().enumOf("action", "preview | move | rotate | clear | status", "preview", "move", "rotate", "clear", "status")
-                        .enumOf("style", "base style (preview only)", GhostGenerate.STYLES.toArray(String[]::new))
+                        .enumOf("style", "base style (preview only)", GhostGenerate.styles().toArray(String[]::new))
                         .str("target", "look | here | x,z").integer("x", "centre x").integer("z", "centre z")
-                        .enumOf("layout", "force a layout instead of the fitted one", GhostGenerate.LAYOUTS.toArray(String[]::new))
+                        .enumOf("layout", "force a layout instead of the fitted one", GhostGenerate.layouts().toArray(String[]::new))
                         .integer("dx", "move: blocks east").integer("dz", "move: blocks south").build(),
                 false, a -> {
                     String act = J.str(a, "action", "preview");

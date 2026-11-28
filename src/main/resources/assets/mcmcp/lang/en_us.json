@@ -40,6 +40,7 @@
   "mcmcp.ghost.gui.mode.solid": "off",
   "mcmcp.ghost.gui.status.idle": "Idle",
   "mcmcp.ghost.gui.status.generating": "Generating... %ss",
+  "mcmcp.ghost.gui.status.live": "%s",
   "mcmcp.ghost.gui.status.done": "Done: %s ghosts, %s",
   "mcmcp.ghost.gui.status.stopped": "Stopped",
   "mcmcp.ghost.gui.status.error": "Error: %s"
