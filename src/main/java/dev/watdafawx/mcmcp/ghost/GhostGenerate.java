@@ -11,13 +11,16 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -52,6 +55,88 @@ public final class GhostGenerate {
             "cyber_dark", "ae_sky", "rust_industrial");
     public static final List<String> LAYOUTS = List.of("spine", "radial", "cloister", "linear", "terraces");
 
+    // ------------------------------------------------------------------ dynamic kit catalog (architect/kits.json)
+
+    /** Parsed kits.json lists, valid for one file timestamp+size. */
+    private record Catalog(Path file, long modified, long size, List<String> kits, List<String> styles, List<String> layouts) {}
+
+    private static volatile Catalog catalog;
+
+    /** Kit ids from architect/kits.json (file order); falls back to {@link #KITS} when the file is missing or unreadable. */
+    public static List<String> kits() {
+        return catalog().kits;
+    }
+
+    /** Campus styles: kits whose meta has default_layout or roof_cycle; falls back to {@link #STYLES}. */
+    public static List<String> styles() {
+        return catalog().styles;
+    }
+
+    /** Layout names: the built-in ones plus any kits.json adds (top-level "layouts", meta default_layout / layouts). */
+    public static List<String> layouts() {
+        return catalog().layouts;
+    }
+
+    private static Catalog catalog() {
+        Catalog c = catalog;
+        try {
+            Path f = architectDir().resolve("kits.json");
+            long mod = 0, size = -1;
+            if (Files.isRegularFile(f)) {
+                mod = Files.getLastModifiedTime(f).toMillis();
+                size = Files.size(f);
+            }
+            if (c != null && c.file.equals(f) && c.modified == mod && c.size == size) return c;
+            Catalog fresh = size < 0 ? fallbackCatalog(f, mod, size) : parseCatalog(f, mod, size);
+            catalog = fresh;
+            return fresh;
+        } catch (RuntimeException | IOException | LinkageError e) { // config not loaded yet, bad path, unreadable file
+            return c != null ? c : fallbackCatalog(null, 0, -1);
+        }
+    }
+
+    private static Catalog fallbackCatalog(Path f, long mod, long size) {
+        return new Catalog(f, mod, size, KITS, STYLES, LAYOUTS);
+    }
+
+    private static Catalog parseCatalog(Path f, long mod, long size) {
+        try (BufferedReader r = Files.newBufferedReader(f, StandardCharsets.UTF_8)) {
+            JsonObject root = JsonParser.parseReader(r).getAsJsonObject();
+            JsonObject ks = root.has("kits") && root.get("kits").isJsonObject() ? root.getAsJsonObject("kits") : null;
+            if (ks == null || ks.size() == 0) return fallbackCatalog(f, mod, size);
+            List<String> kits = new ArrayList<>(), styles = new ArrayList<>();
+            Set<String> layouts = new LinkedHashSet<>(LAYOUTS);
+            addStrings(layouts, root.get("layouts"));
+            for (var e : ks.entrySet()) {
+                String id = e.getKey().toLowerCase(Locale.ROOT);
+                kits.add(id);
+                if (!e.getValue().isJsonObject()) continue;
+                JsonElement metaEl = e.getValue().getAsJsonObject().get("meta");
+                if (metaEl == null || !metaEl.isJsonObject()) continue;
+                JsonObject meta = metaEl.getAsJsonObject();
+                if (meta.has("default_layout") || meta.has("roof_cycle")) styles.add(id);
+                addStrings(layouts, meta.get("default_layout"));
+                addStrings(layouts, meta.get("layouts"));
+            }
+            return new Catalog(f, mod, size, List.copyOf(kits), styles.isEmpty() ? STYLES : List.copyOf(styles),
+                    List.copyOf(layouts));
+        } catch (IOException | RuntimeException e) { // JsonParseException, IllegalStateException (not an object), ...
+            McMcp.LOG.debug("cannot read {}: {}", f, e.toString());
+            return fallbackCatalog(f, mod, size);
+        }
+    }
+
+    private static void addStrings(Set<String> out, JsonElement el) {
+        if (el == null) return;
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+            String v = el.getAsString().trim().toLowerCase(Locale.ROOT);
+            if (!v.isEmpty()) out.add(v);
+        } else if (el.isJsonArray()) {
+            JsonArray a = el.getAsJsonArray();
+            for (JsonElement x : a) addStrings(out, x);
+        }
+    }
+
     private static final Pattern COST = Pattern.compile("cost ~\\$([0-9]+(?:\\.[0-9]+)?)");
     private static final int MAX_MINUTES = 30;
     private static final AtomicInteger SEQ = new AtomicInteger();
@@ -67,6 +152,8 @@ public final class GhostGenerate {
         String site; // one-line site fit summary the architect printed (survey mode)
         String reply; // one-line summary the architect printed on completion
         double cost;
+        int steps; // tool calls the architect made so far
+        String lastTool; // name of the latest tool call
         Process proc;
         final Deque<String> log = new ArrayDeque<>();
 
@@ -129,12 +216,33 @@ public final class GhostGenerate {
                         if (error == null) error = msg;
                         chat(ChatFormatting.RED, "architect error: " + (msg.length() > 200 ? msg.substring(0, 200) + "..." : msg));
                     }
-                    default -> { } // "tool" and future events: only kept in the log tail
+                    case "tool" -> {
+                        steps++;
+                        String name = J.str(o, "name", null);
+                        if (name != null && !name.isBlank()) lastTool = name;
+                    }
+                    default -> { } // future events: only kept in the log tail
                 }
             } catch (RuntimeException ex) { // a malformed field must not kill the reader thread
                 McMcp.LOG.debug("bad architect event {}: {}", json, ex.toString());
             }
             return true;
+        }
+
+        /** One-line live status for the GUI: step, tool, cost, elapsed. */
+        public synchronized String progressSummary() {
+            long secs = (System.currentTimeMillis() - startedMs) / 1000;
+            String money = String.format(Locale.ROOT, "$%.3f", cost);
+            return switch (status) {
+                case "running" -> steps == 0 ? "Running: starting · " + money + " · " + secs + "s"
+                        : "Running: step " + steps + (lastTool == null ? "" : " (" + lastTool + ")") + " · " + money + " · " + secs + "s";
+                case "done" -> "Done · " + steps + " steps · " + money + " · " + secs + "s";
+                case "stopped" -> "Stopped · " + steps + " steps · " + money;
+                default -> {
+                    String e = error == null ? "unknown error" : error.replace('\n', ' ').trim();
+                    yield "Failed: " + (e.length() > 80 ? e.substring(0, 80) + "..." : e);
+                }
+            };
         }
 
         public synchronized boolean running() {
@@ -154,7 +262,8 @@ public final class GhostGenerate {
             Map<String, Object> m = J.obj("job", id, "status", status, "style", style,
                     "origin", List.of(x, y, z), "cost_usd", Math.round(cost * 10000) / 10000.0,
                     "seconds", (System.currentTimeMillis() - startedMs) / 1000,
-                    "ghosts", ghostIds(), "log", lines);
+                    "steps", steps, "ghosts", ghostIds(), "log", lines);
+            if (lastTool != null) m.put("last_tool", lastTool);
             if (error != null) m.put("error", error);
             if (site != null) m.put("site", site);
             if (reply != null) m.put("reply", reply);
@@ -274,11 +383,12 @@ public final class GhostGenerate {
             if (style == null || style.isBlank()) style = area.style;
         }
         style = style == null ? "" : style.toLowerCase(Locale.ROOT).trim();
-        if (!STYLES.contains(style)) throw new McpServer.ToolError("unknown style '" + style + "'. Styles: " + String.join(", ", STYLES));
-        if (kit != null && !kit.isBlank() && !KITS.contains(kit.toLowerCase(Locale.ROOT)))
-            throw new McpServer.ToolError("unknown kit '" + kit + "'. Kits: " + String.join(", ", KITS));
-        if (layout != null && !layout.isBlank() && !LAYOUTS.contains(layout.toLowerCase(Locale.ROOT)))
-            throw new McpServer.ToolError("unknown layout '" + layout + "'. Layouts: " + String.join(", ", LAYOUTS));
+        List<String> styles = styles(), kits = kits(), layouts = layouts();
+        if (!styles.contains(style)) throw new McpServer.ToolError("unknown style '" + style + "'. Styles: " + String.join(", ", styles));
+        if (kit != null && !kit.isBlank() && !kits.contains(kit.toLowerCase(Locale.ROOT)))
+            throw new McpServer.ToolError("unknown kit '" + kit + "'. Kits: " + String.join(", ", kits));
+        if (layout != null && !layout.isBlank() && !layouts.contains(layout.toLowerCase(Locale.ROOT)))
+            throw new McpServer.ToolError("unknown layout '" + layout + "'. Layouts: " + String.join(", ", layouts));
         String problem = preflight();
         if (problem != null) throw new McpServer.ToolError(problem);
         synchronized (GhostGenerate.class) {
@@ -414,8 +524,8 @@ public final class GhostGenerate {
             throw new McpServer.ToolError("give a prompt, an image ref, or enable clipboard");
         if (force3d && refStr.isEmpty() && !clipboardRef)
             throw new McpServer.ToolError("3D mesh mode needs an image ref or Clip: on");
-        if (kit != null && !kit.isBlank() && !KITS.contains(kit.toLowerCase(Locale.ROOT)))
-            throw new McpServer.ToolError("unknown kit '" + kit + "'. Kits: " + String.join(", ", KITS));
+        if (kit != null && !kit.isBlank() && !kits().contains(kit.toLowerCase(Locale.ROOT)))
+            throw new McpServer.ToolError("unknown kit '" + kit + "'. Kits: " + String.join(", ", kits()));
         String problem = preflight();
         if (problem != null) throw new McpServer.ToolError(problem);
 
@@ -564,9 +674,9 @@ public final class GhostGenerate {
                         + "previewed (no new survey). kit: optional palette kit; layout: spine | radial | cloister | linear | terraces. "
                         + "Ghosts land under '<job>/'. One job at a time. Costs real API money (capped per job by config ghostGenerate.costCapUsd, "
                         + "default $0.15). Needs architect/.env and a python venv on the machine running this client.",
-                J.Schema.of().enumOf("style", "base style", STYLES.toArray(String[]::new)).integer("x", "centre x of the survey (default: target)")
+                J.Schema.of().enumOf("style", "base style", styles().toArray(String[]::new)).integer("x", "centre x of the survey (default: target)")
                         .integer("z", "centre z of the survey").str("kit", "palette kit, default = style")
-                        .enumOf("layout", "campus layout, default per style / fitted", LAYOUTS.toArray(String[]::new))
+                        .enumOf("layout", "campus layout, default per style / fitted", layouts().toArray(String[]::new))
                         .str("target", "look | here | x,z (default look)").bool("fit", "survey and fit the site (default true)")
                         .bool("use_area", "build in the previewed ghost_area (default false)").required("style").build(),
                 false, a -> {
@@ -595,7 +705,7 @@ public final class GhostGenerate {
                             "cost_cap_usd", Config.GEN_COST_CAP.get(), "hint", "poll ghost_generate_status with this job id");
                 }));
         mcp.add(new Tool("ghost_generate_status",
-                "Status of a ghost_generate job: running | done | failed | stopped, ghost ids so far, API cost so far, last log lines. "
+                "Status of a ghost_generate job: running | done | failed | stopped, steps (tool calls) and last_tool so far, ghost ids so far, API cost so far, last log lines. "
                         + "job omitted = the latest job.",
                 J.Schema.of().str("job", "job id from ghost_generate").integer("lines", "log lines to return (default 12)").build(),
                 true, a -> {

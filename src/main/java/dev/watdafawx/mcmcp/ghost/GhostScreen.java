@@ -2,7 +2,6 @@ package dev.watdafawx.mcmcp.ghost;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 import org.lwjgl.glfw.GLFW;
 
@@ -38,8 +37,6 @@ public final class GhostScreen extends Screen {
     private static final String MODE_STYLE = "style";
     private static final List<String> MODES = List.of(MODE_PROMPT, MODE_STYLE);
     private static final List<String> POSITIONS = List.of("look", "here", "coords");
-    private static final List<String> KIT_OPTIONS = withAuto(GhostGenerate.KITS);
-    private static final List<String> LAYOUT_OPTIONS = withAuto(GhostGenerate.LAYOUTS);
 
     /** Session memory: reopening the screen keeps the last choices. */
     private static String lastMode = MODE_PROMPT;
@@ -62,6 +59,9 @@ public final class GhostScreen extends Screen {
     private Component status = Component.empty();
     private int statusColor = 0xFFA0A0A0;
     private int left, top, step, hgt, panelH, rows;
+    /** Dropdown values, re-read from architect/kits.json (cached by file timestamp) every time the screen is built. */
+    private List<String> styleOptions = GhostGenerate.STYLES, kitOptions = withAuto(GhostGenerate.KITS),
+            layoutOptions = withAuto(GhostGenerate.LAYOUTS);
 
     private GhostScreen() {
         super(Component.translatable("mcmcp.ghost.gui.title"));
@@ -113,6 +113,9 @@ public final class GhostScreen extends Screen {
     @Override
     protected void init() {
         boolean promptMode = MODE_PROMPT.equals(lastMode);
+        styleOptions = GhostGenerate.styles();
+        kitOptions = withAuto(GhostGenerate.kits());
+        layoutOptions = withAuto(GhostGenerate.layouts());
         rows = promptMode ? 8 : 9;
         // Rows shrink a little on small (large GUI scale) screens so the whole panel always fits.
         step = Math.max(14, Math.min(22, (this.height - 2 * MARGIN - TITLE_H - STATUS_H) / rows));
@@ -188,8 +191,8 @@ public final class GhostScreen extends Screen {
             addRenderableWidget(positionBtn);
 
             kitBtn = CycleButton.<String>builder(GhostScreen::label)
-                    .withValues(KIT_OPTIONS)
-                    .withInitialValue(KIT_OPTIONS.contains(lastKit) ? lastKit : AUTO)
+                    .withValues(kitOptions)
+                    .withInitialValue(kitOptions.contains(lastKit) ? lastKit : AUTO)
                     .create(left + half + 4, y, w - half - 4, hgt, Component.translatable("mcmcp.ghost.gui.kit"), (b, v) -> lastKit = v);
             addRenderableWidget(kitBtn);
             y += step;
@@ -210,8 +213,8 @@ public final class GhostScreen extends Screen {
             y += step;
         } else {
             styleBtn = CycleButton.<String>builder(GhostScreen::label)
-                    .withValues(GhostGenerate.STYLES)
-                    .withInitialValue(GhostGenerate.STYLES.contains(lastStyle) ? lastStyle : GhostGenerate.STYLES.get(0))
+                    .withValues(styleOptions)
+                    .withInitialValue(styleOptions.contains(lastStyle) ? lastStyle : styleOptions.get(0))
                     .create(left, y, w, hgt, Component.translatable("mcmcp.ghost.gui.style"), (b, v) -> lastStyle = v);
             addRenderableWidget(styleBtn);
             y += step;
@@ -230,13 +233,13 @@ public final class GhostScreen extends Screen {
             y += step;
 
             kitBtn = CycleButton.<String>builder(GhostScreen::label)
-                    .withValues(KIT_OPTIONS)
-                    .withInitialValue(KIT_OPTIONS.contains(lastKit) ? lastKit : AUTO)
+                    .withValues(kitOptions)
+                    .withInitialValue(kitOptions.contains(lastKit) ? lastKit : AUTO)
                     .create(left, y, half, hgt, Component.translatable("mcmcp.ghost.gui.kit"), (b, v) -> lastKit = v);
             addRenderableWidget(kitBtn);
             layoutBtn = CycleButton.<String>builder(GhostScreen::label)
-                    .withValues(LAYOUT_OPTIONS)
-                    .withInitialValue(LAYOUT_OPTIONS.contains(lastLayout) ? lastLayout : AUTO)
+                    .withValues(layoutOptions)
+                    .withInitialValue(layoutOptions.contains(lastLayout) ? lastLayout : AUTO)
                     .create(left + half + 4, y, w - half - 4, hgt, Component.translatable("mcmcp.ghost.gui.layout"), (b, v) -> lastLayout = v);
             addRenderableWidget(layoutBtn);
             y += step;
@@ -433,13 +436,19 @@ public final class GhostScreen extends Screen {
     }
 
     private void updateStatus() {
+        try {
+            updateStatus0();
+        } catch (RuntimeException e) { // a status line must never take the screen down
+            status = Component.translatable("mcmcp.ghost.gui.status.idle");
+            statusColor = 0xFFA0A0A0;
+        }
+    }
+
+    private void updateStatus0() {
         GhostGenerate.Job running = GhostGenerate.current();
         if (running != null && running.running()) {
-            long secs;
-            synchronized (running) {
-                secs = (System.currentTimeMillis() - running.startedMs) / 1000;
-            }
-            status = Component.translatable("mcmcp.ghost.gui.status.generating", secs);
+            // Live: step count, current tool, running cost, elapsed seconds.
+            status = Component.translatable("mcmcp.ghost.gui.status.live", running.progressSummary());
             statusColor = 0xFF55FFFF;
             return;
         }
@@ -450,16 +459,14 @@ public final class GhostScreen extends Screen {
             return;
         }
         String state, error;
-        double cost;
         synchronized (last) {
             state = last.status;
             error = last.error;
-            cost = last.cost;
         }
         switch (state) {
             case "done" -> {
-                status = Component.translatable("mcmcp.ghost.gui.status.done", last.ghostIds().size(),
-                        String.format(Locale.ROOT, "$%.4f", cost));
+                status = Component.translatable("mcmcp.ghost.gui.status.live",
+                        last.progressSummary() + " \u00b7 " + last.ghostIds().size() + " ghosts");
                 statusColor = 0xFF55FF55;
             }
             case "stopped" -> {

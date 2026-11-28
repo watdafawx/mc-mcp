@@ -42,15 +42,15 @@ public final class GhostCommands {
             (ctx, b) -> SharedSuggestionProvider.suggest(GhostImport.available(), b);
 
     private static final SuggestionProvider<CommandSourceStack> STYLES =
-            (ctx, b) -> SharedSuggestionProvider.suggest(GhostGenerate.STYLES, b);
+            (ctx, b) -> SharedSuggestionProvider.suggest(GhostGenerate.styles(), b);
 
     /** Free-form tail of /ghost generate <style> [x z] [kit] [layout]: completes the last word with kits and layouts. */
     private static final SuggestionProvider<CommandSourceStack> TAIL = (ctx, b) -> {
         String rest = b.getRemaining();
         int sp = rest.lastIndexOf(' ');
         SuggestionsBuilder w = b.createOffset(b.getStart() + sp + 1);
-        List<String> all = new ArrayList<>(GhostGenerate.KITS);
-        all.addAll(GhostGenerate.LAYOUTS);
+        List<String> all = new ArrayList<>(GhostGenerate.kits());
+        all.addAll(GhostGenerate.layouts());
         all.addAll(List.of("look", "here", "nofit"));
         return SharedSuggestionProvider.suggest(all, w);
     };
@@ -61,7 +61,7 @@ public final class GhostCommands {
         int sp = rest.lastIndexOf(' ');
         SuggestionsBuilder w = b.createOffset(b.getStart() + sp + 1);
         List<String> all = new ArrayList<>(List.of("look", "here"));
-        all.addAll(GhostGenerate.LAYOUTS);
+        all.addAll(GhostGenerate.layouts());
         return SharedSuggestionProvider.suggest(all, w);
     };
 
@@ -261,10 +261,10 @@ public final class GhostCommands {
      */
     private static String generateUsage(String word) {
         return "unexpected '" + word + "'. /ghost generate builds one of the known styles; it does not take a free-text description.\n"
-                + "  style:    " + String.join(" | ", GhostGenerate.STYLES) + "\n"
+                + "  style:    " + String.join(" | ", GhostGenerate.styles()) + "\n"
                 + "  words:    look | here | <x> <z> | <kit name> | <layout name> | nofit\n"
-                + "            kits: " + String.join(" | ", GhostGenerate.KITS) + "\n"
-                + "            layouts: " + String.join(" | ", GhostGenerate.LAYOUTS) + "\n"
+                + "            kits: " + String.join(" | ", GhostGenerate.kits()) + "\n"
+                + "            layouts: " + String.join(" | ", GhostGenerate.layouts()) + "\n"
                 + "  examples: /ghost generate gothic here\n"
                 + "            /ghost generate steampunk look cyber_dark radial\n"
                 + "            /ghost generate gothic 100 -200 nofit\n"
@@ -291,8 +291,8 @@ public final class GhostCommands {
                 String w = t[i].toLowerCase(Locale.ROOT);
                 if (w.equals("here") || w.equals("look")) target = w;
                 else if (w.equals("nofit")) fit = false;
-                else if (GhostGenerate.LAYOUTS.contains(w) && layout == null) layout = w;
-                else if (GhostGenerate.KITS.contains(w) && kit == null) kit = w;
+                else if (GhostGenerate.layouts().contains(w) && layout == null) layout = w;
+                else if (GhostGenerate.kits().contains(w) && kit == null) kit = w;
                 else throw new McpServer.ToolError(generateUsage(t[i]));
             }
             // no placement words and an area preview is up: build in that area
@@ -410,7 +410,7 @@ public final class GhostCommands {
             for (; i < t.length; i++) {
                 String w = t[i].toLowerCase(Locale.ROOT);
                 if (w.equals("here") || w.equals("look")) target = w;
-                else if (GhostGenerate.LAYOUTS.contains(w) && layout == null) layout = w;
+                else if (GhostGenerate.layouts().contains(w) && layout == null) layout = w;
                 else throw new McpServer.ToolError("unexpected '" + t[i] + "'. Usage: /ghost area <style> [look|here|x z] [layout]");
             }
             Integer fx = x, fz = z;
