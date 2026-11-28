@@ -37,6 +37,7 @@ import interiors  # noqa: E402
 import multiblocks  # noqa: E402
 import palettes  # noqa: E402
 import motifs  # noqa: E402
+import cohesion  # noqa: E402
 import playability  # noqa: E402
 
 VERSION = 1
@@ -646,6 +647,12 @@ class Scene:
             res.playability = playability.check_scene(res)
         except Exception as e:  # noqa: BLE001
             res.playability = playability.PlayabilityReport(score=-1, warnings=[f"check failed: {e}"])
+        try:  # 60/30/10 material discipline & facade noise (cohesion.py): advisory, emitted ghosts only
+            emitted = [g for g in res.ghosts if g.get("emit", True)]
+            if emitted:
+                res.cohesion = cohesion.analyze_cohesion(emitted)
+        except Exception as e:  # noqa: BLE001
+            res.cohesion = cohesion.CohesionReport(score=-1, warnings=[f"check failed: {e}"])
         return res
 
 
@@ -1565,6 +1572,7 @@ class CompileResult:
     local_origin: dict = field(default_factory=dict, repr=False)  # scene-local node origins
     ground_y: int | None = None  # world y of the ground (terrain at or below it is solid)
     playability: "playability.PlayabilityReport | None" = field(default=None, repr=False)
+    cohesion: "cohesion.CohesionReport | None" = field(default=None, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -1619,7 +1627,8 @@ class CompileResult:
         return {"scene": self.scene_id, "origin": self.origin, "kit": self.kit, "palette": self.palette,
                 "fallbacks": self.fallbacks, "order": self.order, "ghosts": gs, "floating": self.floating,
                 "overlaps": self.overlaps, "missing_blocks": self.missing_blocks, "warnings": self.warnings,
-                "playability": self.playability.to_dict() if self.playability else None}
+                "playability": self.playability.to_dict() if self.playability else None,
+                "cohesion": self.cohesion.to_dict() if self.cohesion else None}
 
     def describe(self, verbose: bool = False) -> str:
         """Compact summary for the model: node ids, placement, bounds and anchor names. No block dumps."""
@@ -1657,6 +1666,8 @@ class CompileResult:
         lines.append(f"checks: floating {self.floating or 'none'}; overlaps {ov}; missing {miss}")
         if self.playability is not None:
             lines.append(self.playability.summary())
+        if self.cohesion is not None:
+            lines.append(self.cohesion.summary())
         return "\n".join(lines)
 
 
