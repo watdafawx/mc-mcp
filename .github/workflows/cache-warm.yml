@@ -1,0 +1,33 @@
+# Builds the default branch once per push so release.yml (which runs on tags) finds a warm Gradle cache.
+# setup-gradle only saves its cache from the default branch, and tag runs may read the default branch's cache.
+# Without this every release starts cold: downloads, mod remapping and a full Minecraft decompile.
+# The job id matches release.yml's ("release") so the cache entries line up.
+name: Cache warm
+
+on:
+  push:
+    paths-ignore: ["**.md", "docs/**", ".claude/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: cache-warm
+  cancel-in-progress: true
+
+jobs:
+  release:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew build --no-daemon
